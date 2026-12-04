@@ -1,0 +1,18 @@
+# build output
+/target/
+/dist/
+/build/
+*.egg-info/
+__pycache__/
+.venv/
+
+# scan output
+/out/
+*.sarif
+*.cbom.json
+
+# local scratch
+.env
+.DS_Store
+.idea/
+.vscode/

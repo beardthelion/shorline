@@ -1,0 +1,77 @@
+# pq-inventory
+
+Status: draft. There is no code yet, only the idea, a spec and a plan.
+
+pq-inventory is a planned static scanner that inventories the cryptography in a Rust codebase and classifies each use by what a quantum computer would do to it. It reads `Cargo.lock`, `Cargo.toml` and source, and it emits a CycloneDX CBOM, SARIF and a human report. It does not build, run or contact the target.
+
+## Why
+
+Most "quantum-vulnerable crypto" lists stop at the algorithm name: RSA, ECDSA, X25519 are Shor-broken, SHA-256 and AES-256 are fine. That is true and it is not enough to decide what to fix first. Two Shor-broken uses can have very different urgency:
+
+- Harvest-now-decrypt-later (HNDL). Ciphertext someone can record today and open later. Key exchange and key wrapping. Fix first when the data has a long life.
+- Forgery-later. A signature or identity that must still be trustworthy years from now. An adversary with a quantum computer forges it after the fact, so nothing needs recording today.
+- Grover-only. Hashes, MACs and symmetric ciphers at 256 bits. Keep them.
+
+A separate set of findings has nothing to do with quantum math: code that cannot switch algorithms without a rewrite. Fixed signature lengths, a hardcoded `alg`, an identifier length cap that would reject any post-quantum key, a TLS provider pinned to one that has no hybrid key exchange. The spec calls these agility findings.
+
+The worked example is a manual review of Twigpine/node at commit `cc9ad3f`, which sorted each use of cryptography it found into these buckets by hand. pq-inventory is that review turned into a tool. See `docs/SPEC.md`, appendix A.
+
+## Prior art in one paragraph
+
+IBM's sonar-cryptography and CBOMkit cover Java, Python and Go, with C# in development, and have no Rust support today. Two Rust proposals are open there as of 2026-12-04. The existing tools inventory what is used. They do not rank by HNDL against forgery-later, and they do not check agility. Details and links are in `docs/IDEA.md`.
+
+## Non-goals
+
+- No dynamic analysis, no running the target, no network access during a scan.
+- No binary or container scanning. cbomkit-theia already does files and images.
+- No exploit or attack tooling. The tool reports where crypto is used and how it is shaped.
+- No claim about what a peer or an edge negotiates at runtime. A static scan cannot see that, and the report says so.
+- No replacement for `cargo audit`. That tool matches known advisories. This one maps crypto use against a migration timeline.
+- Not a migration tool. It names the problem and the class, not the patch.
+
+## Planned output (illustrative)
+
+Everything below is hand-written to show the intended shape. No tool produced it. The locations are borrowed from the Twigpine review, not from a scan.
+
+```console
+$ pq-inventory scan ./some-rust-project
+pq-inventory (example output, not real)
+
+HNDL exposure
+  [Q2] high    X25519 key wrap, ciphertext stored durably
+    src/encrypt.rs:133-146   (crypto_box ChaChaBox)
+    confidence: high   evidence: source + Cargo.lock
+  [Q3] medium  outbound TLS has no hybrid key exchange
+    Cargo.toml:54   reqwest feature "rustls-tls" selects the ring provider
+    confidence: medium   evidence: Cargo.toml + Cargo.lock
+
+Forgery-later exposure
+  [Q5] high    identity is the raw Ed25519 public key
+    src/did.rs:21
+
+Agility
+  [A3] identifier length cap rejects post-quantum key sizes
+    src/did.rs:110
+  [A2] signature length fixed at 64 bytes
+    src/p2p.rs:509
+
+Mitigated
+  [Q4] hybrid key exchange preferred (aws-lc-rs, prefer-post-quantum)
+
+Summary: 2 high, 1 medium, 2 agility, 1 mitigated   exit code 1
+```
+
+## Layout
+
+```
+README.md
+docs/IDEA.md     problem, prior art, why Rust first
+docs/SPEC.md     draft v0, clause IDs PQI-1 and up
+docs/PLAN.md     phases, success criteria, risks
+```
+
+The planned code layout follows the author's other audit tools (`ssrf-guard-audit`, `path-guard-audit`): a documented taxonomy, Semgrep rules, a labeled corpus and a small CLI with a `corpus-validate` command.
+
+## License
+
+Dual licensed under Apache-2.0 (`LICENSE-APACHE`) or MIT (`LICENSE-MIT`), at your option.
