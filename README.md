@@ -1,8 +1,8 @@
 # shorline
 
-Status: Phase 1 MVP (`v0.1.0`). Rust-only static scanner with policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
+Status: Phase 2 multi-language scanner. Supports Rust, Go, JavaScript, TypeScript, and Python with a policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
 
-shorline is a static scanner that inventories the cryptography in a Rust codebase and classifies each use by what a quantum computer would do to it. It reads `Cargo.lock`, `Cargo.toml`, and Rust source, and emits native JSON, a CycloneDX 1.6 CBOM, SARIF 2.1.0, and a human report. It never builds, executes, or contacts the target.
+shorline is a static scanner that inventories the cryptography in a Rust, Go, JavaScript, TypeScript, or Python codebase and classifies each use by what a quantum computer would do to it. It reads language manifests and lockfiles (`Cargo.lock`, `Cargo.toml`, `go.mod`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, and `requirements.txt`) plus source, and emits native JSON, a CycloneDX 1.6 CBOM, SARIF 2.1.0, and a human report. It never builds, executes, or contacts the target.
 
 ## Install
 
@@ -15,10 +15,10 @@ $ python -m pip install semgrep
 
 ## 60-second quickstart
 
-Scan a Rust source tree without building or running it:
+Scan a source tree without building or running it:
 
 ```console
-$ shorline scan /path/to/rust-project --json result.json --cbom cbom.json --sarif results.sarif
+$ shorline scan /path/to/project --json result.json --cbom cbom.json --sarif results.sarif
 ```
 
 The human report goes to standard output unless native JSON is written there. Exit codes are `0` for no unsuppressed gating finding, `1` for at least one gating finding, and `2` for an operational or input error.
@@ -106,12 +106,15 @@ Summary: 2 high, 1 medium, 2 agility, 1 mitigated   exit code 1
 
 ```
 README.md
-data/             algorithm registry (SHL-3) and Rust crate catalog (SHL-8)
-rules/rust/       25 offline Semgrep rules (Q0-Q8, A1-A6)
-src/shorline/     scanner, policy engine, corpus validator, and emitters
-corpus/           28 labeled synthetic Rust fixtures
+data/             algorithm registry (SHL-3) and ecosystem-scoped package catalog (SHL-8)
+rules/rust/       offline Semgrep rules for Rust
+rules/go/         offline Semgrep rules for Go
+rules/js/         offline Semgrep rules for JavaScript and TypeScript
+rules/python/     offline Semgrep rules for Python
+src/shorline/     scanner, lockfile parsers, policy engine, corpus validator, and emitters
+corpus/           labeled synthetic fixtures across the supported languages
 tests/            unit, schema, packaging, and static-only tests
-docs/IDEA.md      problem, prior art, why Rust first
+docs/IDEA.md      problem, prior art, and language scope
 docs/SPEC.md      draft v0, clause IDs SHL-1 through SHL-19
 docs/PLAN.md      phases, success criteria, risks
 docs/VALIDATION.md  read-only validation against twigpine/node

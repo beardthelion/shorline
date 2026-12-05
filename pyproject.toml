@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "shorline"
 version = "0.1.0"
-description = "Static cryptographic inventory and quantum-migration classifier for Rust source trees"
+description = "Static cryptographic inventory and quantum-migration classifier for Rust, Go, JavaScript, TypeScript, and Python source trees"
 readme = "README.md"
 requires-python = ">=3.11"
 license = {text = "Apache-2.0 OR MIT"}
@@ -27,7 +27,7 @@ shorline = "shorline.cli:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-shorline = ["data/*.toml", "rules/rust/*.yaml"]
+shorline = ["data/*.toml", "rules/*/*.yaml"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

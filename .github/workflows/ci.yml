@@ -22,7 +22,7 @@ jobs:
           python -m pip install -e '.[test]' semgrep
 
       - name: Validate Semgrep rules
-        run: semgrep --validate --config rules/rust --metrics=off --disable-version-check
+        run: semgrep --validate --config rules/ --metrics=off --disable-version-check
 
       - name: Validate labeled corpus
         run: shorline corpus-validate corpus/

@@ -35,6 +35,10 @@ def test_wheel_contains_runtime_data_and_scans_empty_tree(tmp_path):
 
     target = tmp_path / "target"
     target.mkdir()
+    (target / "main.rs").write_text("pub fn f() { let _ = sha2::Sha256::new(); }\n", encoding="utf-8")
+    (target / "main.go").write_text("package main\nimport \"crypto/sha256\"\nfunc f() { _ = sha256.New() }\n", encoding="utf-8")
+    (target / "app.js").write_text("crypto.createHash('sha256');\n", encoding="utf-8")
+    (target / "app.py").write_text("import hashlib\nhashlib.sha256(b'x')\n", encoding="utf-8")
     env = dict(os.environ)
     env["PYTHONPATH"] = str(install)
     scan = subprocess.run(
@@ -45,11 +49,18 @@ def test_wheel_contains_runtime_data_and_scans_empty_tree(tmp_path):
     )
     assert scan.returncode == 0, scan.stderr
     assert '"schema": "shorline/result/0"' in scan.stdout
+    for rule_id in (
+        "shl.rust.q0.sha256_constructor",
+        "shl.go.q0.sha256_new",
+        "shl.js.q0.node_sha256",
+        "shl.python.q0.sha256",
+    ):
+        assert rule_id in scan.stdout
 
 
 def test_packaged_data_and_rules_match_top_level():
     repo = Path(__file__).resolve().parents[1]
-    for rel_dir in ("data", "rules/rust"):
+    for rel_dir in ("data", "rules/rust", "rules/go", "rules/js", "rules/python"):
         top_dir = repo / rel_dir
         pkg_dir = repo / "src" / "shorline" / rel_dir
         top_files = sorted(p.relative_to(top_dir) for p in top_dir.rglob("*") if p.is_file())
