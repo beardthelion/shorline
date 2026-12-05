@@ -1,8 +1,8 @@
 # shorline
 
-Status: Phase 2 multi-language scanner. Supports Rust, Go, JavaScript, TypeScript, and Python with a policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
+Status: Phase 2 multi-language scanner. Supports Rust, Go, JavaScript, TypeScript, and Python, non-source cryptographic artifacts, external CBOM merge, a policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
 
-shorline is a static scanner that inventories the cryptography in a Rust, Go, JavaScript, TypeScript, or Python codebase and classifies each use by what a quantum computer would do to it. It reads language manifests and lockfiles (`Cargo.lock`, `Cargo.toml`, `go.mod`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, and `requirements.txt`) plus source, and emits native JSON, a CycloneDX 1.6 CBOM, SARIF 2.1.0, and a human report. It never builds, executes, or contacts the target.
+shorline is a static scanner that inventories the cryptography in a Rust, Go, JavaScript, TypeScript, or Python codebase and classifies each use by what a quantum computer would do to it. It reads language manifests and lockfiles (`Cargo.lock`, `Cargo.toml`, `go.mod`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, and `requirements.txt`) plus source. It also reads PEM and DER certificates and keys, OpenSSH public and private key headers, and TLS configuration files. It emits native JSON, a CycloneDX 1.6 CBOM, SARIF 2.1.0, and a human report. It never builds, executes, or contacts the target.
 
 ## Install
 
@@ -20,6 +20,14 @@ Scan a source tree without building or running it:
 ```console
 $ shorline scan /path/to/project --json result.json --cbom cbom.json --sarif results.sarif
 ```
+
+External CycloneDX 1.6 CBOMs can be merged into the same result. The flag is repeatable:
+
+```console
+$ shorline scan /path/to/project --merge-cbom theia.cbom.json --merge-cbom sonar.cbom.json --json merged.json
+```
+
+Non-source artifact scanning is static and redacting: private key bodies are never copied into native JSON, human output, CBOM, or SARIF. Findings report only path, line, key type or algorithm, and key size when it can be parsed. Artifact evidence is tagged `D5`; imported external evidence is tagged `CBOM`.
 
 The human report goes to standard output unless native JSON is written there. Exit codes are `0` for no unsuppressed gating finding, `1` for at least one gating finding, and `2` for an operational or input error.
 
@@ -64,7 +72,7 @@ IBM's sonar-cryptography and CBOMkit cover Java, Python and Go, with C# in devel
 ## Non-goals
 
 - No dynamic analysis, no running the target, no network access during a scan.
-- No binary or container scanning. cbomkit-theia already does files and images.
+- No container image scanning or general binary analysis. cbomkit-theia already covers those. shorline does parse cryptographic certificate and key file formats directly.
 - No exploit or attack tooling. The tool reports where crypto is used and how it is shaped.
 - No claim about what a peer or an edge negotiates at runtime. A static scan cannot see that, and the report says so.
 - No replacement for `cargo audit`. That tool matches known advisories. This one maps crypto use against a migration timeline.
@@ -111,8 +119,8 @@ rules/rust/       offline Semgrep rules for Rust
 rules/go/         offline Semgrep rules for Go
 rules/js/         offline Semgrep rules for JavaScript and TypeScript
 rules/python/     offline Semgrep rules for Python
-src/shorline/     scanner, lockfile parsers, policy engine, corpus validator, and emitters
-corpus/           labeled synthetic fixtures across the supported languages
+src/shorline/     scanner, artifact and lockfile parsers, CBOM importer, policy engine, corpus validator, and emitters
+corpus/           labeled synthetic fixtures across the supported languages and artifact formats
 tests/            unit, schema, packaging, and static-only tests
 docs/IDEA.md      problem, prior art, and language scope
 docs/SPEC.md      draft v0, clause IDs SHL-1 through SHL-19

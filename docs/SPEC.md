@@ -136,9 +136,9 @@ SHL-7.3 D3, source rules. Semgrep Community Edition rules over `*.rs`. Each rule
 
 SHL-7.4 D4, configuration in code. Explicit provider installation (for example `aws_lc_rs::default_provider().install_default()`), TLS client or server config builders, and group or cipher suite lists. Detected by D3 rules, and cross-checked against D2.
 
-SHL-7.5 D5, optional non-Rust files. `rustls` config files, OpenSSL config, and PEM or DER headers in the repo are out of the MVP and noted in phase 2. cbomkit-theia already covers files.
+SHL-7.5 D5, non-source artifacts. PEM and DER certificates and keys, OpenSSH public and private key headers, and TLS configuration files are parsed directly without executing external tools. Private key material is never copied into any output. Binary inputs larger than 1 MiB are skipped.
 
-SHL-7.6 Each finding lists the detection sources that produced it. A finding with only D1 is Q10 (SHL-10).
+SHL-7.6 Each finding lists the detection sources that produced it. External CycloneDX evidence imported with `--merge-cbom` uses the source tag `CBOM`. A finding with only D1 is Q10 (SHL-10).
 
 SHL-7.7 Workspaces. Where several `Cargo.lock` or manifests exist, findings are attributed to the nearest manifest. By default, feature unification across workspace members is not modeled in the MVP; callers may optionally pass a pre-generated `cargo metadata` JSON file (`--cargo-metadata PATH`) for exact resolved features without violating SHL-17.1 (OQ-5).
 
@@ -154,7 +154,7 @@ SHL-8.4 `Cargo.lock` gives versions. A catalog entry that depends on a feature (
 
 ## SHL-9 Confidence
 
-SHL-9.1 Every finding has a confidence of `high`, `medium` or `low`, and a list of evidence items, each with a source (D1 to D4), a location and a short note.
+SHL-9.1 Every finding has a confidence of `high`, `medium` or `low`, and a list of evidence items, each with a source (D1 to D5 or CBOM), a location and a short note.
 
 SHL-9.2 High: usage evidence from D3 or D4 at a specific location, resolved to a registry entry, and (where relevant) consistent with D1 and D2. Medium: D2 plus D1 agree on a provider or algorithm but no direct usage location, or D3 usage with an unresolved parameter. Low: D1 only, a heuristic rule (A8), or context undeclared (SHL-5.5).
 
@@ -174,7 +174,7 @@ SHL-10.4 Dev-dependencies and build-dependencies are tagged by scope where the m
 
 SHL-11.1 The native format is JSON with a top-level `schema` string (`shorline/result/0`), `tool` and `taxonomy` and `registry` and `catalog` versions, the scan root, a list of `findings`, a list of `inventory` entries (everything seen, including Q0), and `summary` counts. CBOM, SARIF and the human report are views over this result and must not contain facts that are missing from it.
 
-SHL-11.2 A finding has: `id` (stable hash of rule, normalized path and algorithm), `class` (Q0 to Q10), `agility` (list), `severity`, `confidence`, `algorithm` (registry key), `function`, `locations`, `evidence`, `context` (`declared` or `undeclared`), `refs`, and `note`.
+SHL-11.2 A finding has: `id` (stable hash of rule, normalized path and algorithm), `class` (Q0 to Q10), `agility` (list), `severity`, `confidence`, `algorithm` (registry key), `function`, `locations`, `evidence`, `context` (`declared` or `undeclared`), `refs`, and `note`. Findings imported from an external CBOM also carry `bom_ref` and `cbom_properties` so metadata preserved in the CycloneDX view is present in the native result.
 
 SHL-11.3 Paths are relative to the scan root and use forward slashes. Output order is deterministic: severity, class, path, line.
 
@@ -202,6 +202,8 @@ SHL-12.4 Fields that CycloneDX has no home for go in `properties` under the `sho
 SHL-12.5 The output must validate against the CycloneDX JSON schema for the chosen version. A schema validation check runs in the test suite.
 
 SHL-12.6 Protocol assets (TLS and QUIC configuration) use `assetType: "protocol"` with `protocolProperties.type` set to `tls` and `cipherSuites` only when the cipher suites are named in source. When the provider only implies them, the tool states the provider as a property and does not invent suites.
+
+SHL-12.7 `--merge-cbom PATH` is repeatable and imports CycloneDX 1.6 JSON documents. Imported `cryptographic-asset` components are mapped to registry keys where possible, tagged with `CBOM` evidence, deduplicated against native findings by algorithm and normalized path, and emitted with their imported `bom-ref` and component properties preserved. If two imported or generated references collide, later references receive a deterministic suffix so the emitted document never reuses a `bom-ref`. Malformed JSON, non-CycloneDX input, and other spec versions are operational errors.
 
 ## SHL-13 SARIF output
 
@@ -235,13 +237,13 @@ SHL-15.5 Baselines: a baseline file lists accepted findings by ID. Each entry ne
 
 ## SHL-16 Corpus and labeling
 
-SHL-16.1 The corpus is a directory of small instances, each a synthetic or minimized Rust project with a `labels.toml`. Instances are public-licensed or written for this repo. Third-party code is referenced by pinned URL and commit, not copied, unless the license allows it.
+SHL-16.1 The corpus is a directory of small instances, each a synthetic or minimized source or artifact tree with a `labels.toml`. Instances are public-licensed or written for this repo. Third-party code is referenced by pinned URL and commit, not copied, unless the license allows it.
 
 SHL-16.2 Labels list expected findings by (class, agility, algorithm, file, line range) and expected absences. Each instance has positive cases, negative cases (look-alikes that must not fire: a test-only use, a comment, an unrelated `len() == 64`) and the same pattern after the fix where one exists.
 
 SHL-16.3 `shorline corpus-validate` runs the scanner on every instance and compares to labels: every expected finding present, no unexpected finding at medium confidence or higher. A rule that fires on the vulnerable instance and also on its fixed twin fails validation.
 
-SHL-16.4 Every rule needs at least one positive and one negative instance before it ships. Every catalog entry needs one `Cargo.lock` fixture.
+SHL-16.4 Every rule needs at least one positive and one negative instance before it ships. Every catalog entry needs one lockfile fixture. Artifact formats need positive, negative, and fixed-twin instances where a fixed form exists.
 
 SHL-16.5 Real-project validation (Twigpine/node at a pinned commit) is read-only, produces a comparison table against the manual review, and is stored as a report. The source is not vendored into the corpus.
 
