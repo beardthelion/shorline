@@ -382,3 +382,17 @@ hybrid_capable = false
 audit_status = "unknown"
 refs = ["https://docs.rs/crate/slh-dsa/0.2.0", "https://crates.io/crates/slh-dsa/0.2.0"]
 notes = "Pre-1.0 crate; Q9 reporting treats maturity separately from algorithm standardization."
+
+[[crates]]
+crate = "sqlx"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "wrapper"
+hybrid_capable = true
+hybrid_feature = "tls-rustls-aws-lc-rs with rustls post-quantum preference"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/sqlx/0.9.1", "https://crates.io/crates/sqlx/0.9.1"]
+notes = "Feature evidence checked against crates.io metadata for 0.9.1."
+[crates.features]
+tls-rustls-ring = ["provider:ring"]
+tls-rustls = ["provider:ring"]
+tls-rustls-aws-lc-rs = ["provider:aws-lc-rs"]

@@ -49,3 +49,27 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     assert finding["gating"] is False
     assert finding["evidence"][0]["source"] == "D1"
     assert finding["locations"][0]["path"] == "Cargo.lock"
+
+
+def test_scan_reports_manifest_provider_selection(tmp_path, capsys):
+    (tmp_path / "Cargo.toml").write_text(
+        '''
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+''',
+        encoding="utf-8",
+    )
+
+    rc = main(["scan", str(tmp_path), "--json"])
+
+    assert rc == 0
+    output = json.loads(capsys.readouterr().out)
+    finding = next(item for item in output["findings"] if item["class"] == "Q3")
+    assert finding["algorithm"] == "x25519"
+    assert finding["agility"] == ["A7"]
+    assert finding["evidence"][0]["source"] == "D2"
+    assert finding["locations"][0]["path"] == "Cargo.toml"

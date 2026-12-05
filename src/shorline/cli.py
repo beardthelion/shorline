@@ -51,7 +51,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        result = scan_target(scan_root, catalog_override=args.catalog)
+        result = scan_target(scan_root, catalog_override=args.catalog, cargo_metadata_path=args.cargo_metadata)
     except OperationalError as exc:
         print(str(exc), file=sys.stderr)
         return 2
