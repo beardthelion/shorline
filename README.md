@@ -1,8 +1,8 @@
 # shorline
 
-Status: Phase 1 MVP implementation. The scanner, policy engine, emitters, corpus validator and validation report are present; the underlying spec remains a draft.
+Status: Phase 1 MVP (`v0.1.0`). Rust-only static scanner with policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
 
-shorline is a planned static scanner that inventories the cryptography in a Rust codebase and classifies each use by what a quantum computer would do to it. It reads `Cargo.lock`, `Cargo.toml` and source, and it emits a CycloneDX CBOM, SARIF and a human report. It does not build, run or contact the target.
+shorline is a static scanner that inventories the cryptography in a Rust codebase and classifies each use by what a quantum computer would do to it. It reads `Cargo.lock`, `Cargo.toml`, and Rust source, and emits native JSON, a CycloneDX 1.6 CBOM, SARIF 2.1.0, and a human report. It never builds, executes, or contacts the target.
 
 ## Install
 
@@ -106,12 +106,16 @@ Summary: 2 high, 1 medium, 2 agility, 1 mitigated   exit code 1
 
 ```
 README.md
-docs/IDEA.md     problem, prior art, why Rust first
-docs/SPEC.md     draft v0, clause IDs SHL-1 and up
-docs/PLAN.md     phases, success criteria, risks
+data/             algorithm registry (SHL-3) and Rust crate catalog (SHL-8)
+rules/rust/       25 offline Semgrep rules (Q0-Q8, A1-A6)
+src/shorline/     scanner, policy engine, corpus validator, and emitters
+corpus/           28 labeled synthetic Rust fixtures
+tests/            unit, schema, packaging, and static-only tests
+docs/IDEA.md      problem, prior art, why Rust first
+docs/SPEC.md      draft v0, clause IDs SHL-1 through SHL-19
+docs/PLAN.md      phases, success criteria, risks
+docs/VALIDATION.md  read-only validation against twigpine/node
 ```
-
-The planned code layout follows the author's other audit tools (`ssrf-guard-audit`, `path-guard-audit`): a documented taxonomy, Semgrep rules, a labeled corpus and a small CLI with a `corpus-validate` command.
 
 ## License
 
