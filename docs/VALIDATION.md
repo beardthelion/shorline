@@ -87,7 +87,7 @@ The five gating findings were the public withheld-blob X25519 wrap, the two `did
 | ANS-104 / Arweave anchors | Match | Q6 at `twigpine-node/src/ans104.rs:928` and `:981`; Q8 at `:96`; A2 at `:957` | Correct. The scan rates Q6 high because the policy declares a 20-year artifact lifetime, while the manual review said medium. This is an intentional policy-driven severity difference, not a classification mismatch. |
 | UCAN tokens, `exp` optional | Match | Q6 medium with low confidence at `twigpine-core/src/ucan.rs:312` and `:457` | Correct. The scan cannot prove a universal lifetime bound, so it keeps confidence low. |
 | Operator heartbeat, secp256k1 on Base | Match | Q8 at `twigpine-node/src/operator.rs:119` | Correct. |
-| SHA-256, HKDF, HMAC-SHA256 and XChaCha20-Poly1305 | Match | 31 Q0 inventory findings, including SHA-256, SHA-384, HMAC-SHA256, HKDF-SHA256 and XChaCha20-Poly1305 uses | Correct. These are informational inventory findings and never gate. |
+| SHA-256, HKDF, HMAC-SHA256 and XChaCha20-Poly1305 | Match | 26 Q0 findings, including SHA-256, SHA-384, HMAC-SHA256, HKDF-SHA256 and XChaCha20-Poly1305 uses | Correct. These are informational inventory findings and never gate. |
 | Git object ids with SHA-1 | Match | Q1 low at `twigpine-node/src/git/store.rs:33` | Correct. |
 | Postgres TLS through sqlx rustls ring | Match | Q3 low with A7 at `twigpine-node/Cargo.toml:130` | Correct. The declared private-network context lowers severity from medium to low. |
 
@@ -121,6 +121,10 @@ After manual review, no medium or high-confidence false positives remain in the 
 - sqlx `runtime-tokio-rustls` is classified as the ring-backed TLS provider.
 - Test-only files and `#[cfg(test)]` regions are excluded from source findings.
 - Lockfile-only catalog entries now contribute algorithm inventory entries.
+- Grover-only primitives now have dedicated informational inventory rules rather than only dependency-derived inventory.
+- Repeated locations of the same rule, path, algorithm and agility state merge into one stable finding with multiple locations. This removes duplicate stable IDs without hiding distinct occurrences.
+- Semgrep rule crate metadata can connect source findings to Cargo.lock evidence.
+- CBOM output emits one library component per crate/version instead of one per cryptographic capability.
 
 ## Reproduction caveat
 
