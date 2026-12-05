@@ -70,9 +70,9 @@ IBM's sonar-cryptography and CBOMkit cover Java, Python and Go, with C# in devel
 - No replacement for `cargo audit`. That tool matches known advisories. This one maps crypto use against a migration timeline.
 - Not a migration tool. It names the problem and the class, not the patch.
 
-## Planned output (illustrative)
+## Output shape (illustrative)
 
-Everything below is hand-written to show the intended shape. No tool produced it. The locations are borrowed from the Twigpine review, not from a scan.
+Everything below is hand-written to show the output shape. The locations are borrowed from the Twigpine review, not from a scan.
 
 ```console
 $ shorline scan ./some-rust-project
