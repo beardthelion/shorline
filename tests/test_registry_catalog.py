@@ -135,4 +135,24 @@ def test_every_catalog_entry_has_a_lockfile_fixture():
     lockfile = parse_lockfile(ROOT / "tests" / "fixtures" / "catalog_lock" / "Cargo.lock")
     locked_names = {package.name for package in lockfile.packages.values()}
 
-    assert set(catalog.entries) <= locked_names
+    assert {entry.crate for entry in catalog.entries.values() if entry.ecosystem == "rust"} <= locked_names
+
+    go_mod = (ROOT / "tests" / "fixtures" / "go.mod").read_text(encoding="utf-8")
+    package_lock = (ROOT / "tests" / "fixtures" / "package-lock.json").read_text(encoding="utf-8")
+    requirements = (ROOT / "tests" / "fixtures" / "requirements.txt").read_text(encoding="utf-8")
+    for entry in catalog.entries.values():
+        if entry.ecosystem == "go":
+            assert entry.crate in go_mod
+        elif entry.ecosystem == "npm":
+            assert f"node_modules/{entry.crate}" in package_lock
+        elif entry.ecosystem == "pypi":
+            assert f"{entry.crate}==" in requirements
+
+
+
+def test_catalog_entries_are_ecosystem_scoped():
+    catalog = load_catalog(ROOT / "data" / "catalog.toml")
+    assert catalog.lookup("rustls", "rust") is not None
+    assert catalog.lookup("jsonwebtoken", "rust") is not None
+    assert catalog.lookup("jsonwebtoken", "npm") is not None
+    assert catalog.lookup("jsonwebtoken", "npm").ecosystem == "npm"

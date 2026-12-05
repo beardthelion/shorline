@@ -5,6 +5,8 @@ from collections import defaultdict
 
 from shorline.models import Finding, InventoryItem, ScanResult
 
+PURL_TYPE = {"rust": "cargo", "go": "golang", "npm": "npm", "pypi": "pypi"}
+
 PRIMITIVE_BY_FUNCTION = {
     "key-establishment": "key-agree",
     "signature": "signature",
@@ -111,6 +113,7 @@ def _crypto_component(
     function: str,
     locations: list,
     crate: str | None,
+    ecosystem: str = "rust",
     version: str | None,
     finding: Finding | None,
     registry_entries: dict[str, object],
@@ -122,7 +125,7 @@ def _crypto_component(
         crypto_properties["protocolProperties"] = {"type": "tls"}
     else:
         crypto_properties["algorithmProperties"] = _algorithm_properties(function, finding, registry_entries, algorithm)
-    item = InventoryItem(algorithm=algorithm, function=function, locations=locations, crate=crate, version=version)
+    item = InventoryItem(algorithm=algorithm, function=function, locations=locations, crate=crate, version=version, ecosystem=ecosystem)
     component: dict[str, object] = {
         "type": "cryptographic-asset",
         "bom-ref": bom_ref,
@@ -130,6 +133,8 @@ def _crypto_component(
         "cryptoProperties": crypto_properties,
         "evidence": {"occurrences": _occurrences(item)},
     }
+    if crate and not is_protocol:
+        component["purl"] = f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{crate}@{version or 'unknown'}"
     properties = _properties(finding)
     if finding is not None:
         properties.append({"name": "shorline:finding_id", "value": finding.id})
@@ -141,11 +146,11 @@ def _crypto_component(
 
 def render_cbom(result: ScanResult) -> str:
     components: list[dict[str, object]] = []
-    grouped_libraries: dict[tuple[str, str | None], list[InventoryItem]] = defaultdict(list)
+    grouped_libraries: dict[tuple[str, str | None, str], list[InventoryItem]] = defaultdict(list)
     for item in result.inventory:
         if item.crate is not None:
-            grouped_libraries[(item.crate, item.version)].append(item)
-    for (crate, version), items in sorted(grouped_libraries.items(), key=lambda item: (item[0][0], item[0][1] or "")):
+            grouped_libraries[(item.crate, item.version, item.ecosystem)].append(item)
+    for (crate, version, ecosystem), items in sorted(grouped_libraries.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2])):
         bom_ref = f"library:{crate}:{version or 'unknown'}"
         locations = []
         seen_locations = set()
@@ -155,7 +160,7 @@ def render_cbom(result: ScanResult) -> str:
                 if key not in seen_locations:
                     locations.append(location)
                     seen_locations.add(key)
-        library_item = InventoryItem(algorithm="", function="", locations=locations, crate=crate, version=version)
+        library_item = InventoryItem(algorithm="", function="", locations=locations, crate=crate, version=version, ecosystem=ecosystem)
         components.append(
             {
                 "type": "library",
@@ -163,6 +168,7 @@ def render_cbom(result: ScanResult) -> str:
                 "name": crate,
                 **({"version": version} if version else {}),
                 "evidence": {"occurrences": _occurrences(library_item)},
+                "purl": f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{crate}@{version or 'unknown'}",
             }
         )
 
@@ -184,20 +190,21 @@ def render_cbom(result: ScanResult) -> str:
                 locations=finding.locations,
                 crate=crate,
                 version=version,
+                ecosystem=finding.ecosystem if finding else "rust",
                 finding=finding,
                 registry_entries=result.registry_entries,
                 bom_ref=f"crypto:{finding.id}",
             )
         )
 
-    grouped_inventory: dict[tuple[str, str | None, str | None, str], list[InventoryItem]] = defaultdict(list)
+    grouped_inventory: dict[tuple[str, str | None, str | None, str, str], list[InventoryItem]] = defaultdict(list)
     for index, item in enumerate(result.inventory):
         if index not in consumed_inventory:
-            grouped_inventory[(item.algorithm, item.crate, item.version, item.function)].append(item)
+            grouped_inventory[(item.algorithm, item.crate, item.version, item.function, item.ecosystem)].append(item)
 
-    for (algorithm, crate, version, function), items in sorted(
+    for (algorithm, crate, version, function, ecosystem), items in sorted(
         grouped_inventory.items(),
-        key=lambda item: (item[0][0], item[0][1] or "", item[0][2] or "", item[0][3]),
+        key=lambda item: (item[0][0], item[0][1] or "", item[0][2] or "", item[0][3], item[0][4]),
     ):
         locations = [location for item in items for location in item.locations]
         components.append(
@@ -207,6 +214,7 @@ def render_cbom(result: ScanResult) -> str:
                 locations=locations,
                 crate=crate,
                 version=version,
+                ecosystem=ecosystem,
                 finding=None,
                 registry_entries=result.registry_entries,
                 bom_ref=f"crypto-inventory:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}",

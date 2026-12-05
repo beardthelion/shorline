@@ -87,6 +87,7 @@ def finding_from_match(match: SemgrepMatch, registry: Registry) -> Finding:
         refs=refs,
         note=note,
         crate=str(metadata["shl_crate"]) if isinstance(metadata.get("shl_crate"), str) else None,
+        ecosystem=match.rule_id.split(".")[1] if match.rule_id.startswith("shl.") and len(match.rule_id.split(".")) > 2 else "rust",
     )
 
 

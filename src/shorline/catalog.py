@@ -7,6 +7,7 @@ from typing import Any
 
 ALLOWED_PROVIDER_ROLES = {"tls-backend", "primitive", "protocol", "wrapper", "none"}
 ALLOWED_AUDIT_STATUS = {"audited", "unaudited", "unknown"}
+ALLOWED_ECOSYSTEMS = {"rust", "go", "npm", "pypi"}
 
 
 class CatalogValidationError(ValueError):
@@ -27,12 +28,20 @@ class CatalogEntry:
     audit_ref: str | None = None
     notes: str | None = None
     features: dict[str, list[str]] = field(default_factory=dict)
+    ecosystem: str = "rust"
 
 
 @dataclass(frozen=True)
 class Catalog:
     version: str
     entries: dict[str, CatalogEntry]
+
+    def lookup(self, name: str, ecosystem: str) -> CatalogEntry | None:
+        for key in (name, f"{ecosystem}:{name}"):
+            entry = self.entries.get(key)
+            if entry is not None and entry.crate == name and entry.ecosystem == ecosystem:
+                return entry
+        return None
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -51,7 +60,7 @@ def _require_string(entry: dict[str, Any], key: str, context: str) -> str:
 
 def _validate_entry(entry: dict[str, Any], index: int) -> CatalogEntry:
     context = f"catalog entry {index} ({entry.get('crate', '<missing crate>')})"
-    crate = _require_string(entry, "crate", context)
+    crate = _require_string(entry, "crate", context) if "crate" in entry else _require_string(entry, "package", context)
     provides = entry.get("provides")
     if not isinstance(provides, list) or not all(isinstance(item, str) and item for item in provides):
         raise CatalogValidationError(f"{context} provides must be a list of registry keys")
@@ -67,6 +76,9 @@ def _validate_entry(entry: dict[str, Any], index: int) -> CatalogEntry:
     versions = entry.get("versions")
     if versions is not None and not isinstance(versions, str):
         raise CatalogValidationError(f"{context} versions must be a semver range string")
+    ecosystem = str(entry.get("ecosystem", "rust"))
+    if ecosystem not in ALLOWED_ECOSYSTEMS:
+        raise CatalogValidationError(f"{context} has unknown ecosystem {ecosystem!r}")
     features = entry.get("features", {})
     if not isinstance(features, dict):
         raise CatalogValidationError(f"{context} features must be a table")
@@ -83,6 +95,7 @@ def _validate_entry(entry: dict[str, Any], index: int) -> CatalogEntry:
         audit_ref=entry.get("audit_ref"),
         notes=entry.get("notes"),
         features=features,
+        ecosystem=ecosystem,
     )
 
 
@@ -105,11 +118,15 @@ def load_catalog(path: Path, override_path: Path | None = None) -> Catalog:
         raise CatalogValidationError("catalog requires a non-empty version")
     entries: dict[str, CatalogEntry] = {}
     for entry in _entries_from(raw, path):
-        if entry.crate in entries:
-            raise CatalogValidationError(f"duplicate catalog crate {entry.crate!r}")
-        entries[entry.crate] = entry
+        key = entry.crate
+        if key in entries and entries[key].ecosystem != entry.ecosystem:
+            key = f"{entry.ecosystem}:{entry.crate}"
+        if key in entries:
+            raise CatalogValidationError(f"duplicate catalog package {entry.crate!r} in ecosystem {entry.ecosystem!r}")
+        entries[key] = entry
     if override_path is not None:
         override_raw = _load_toml(override_path)
         for entry in _entries_from(override_raw, override_path):
-            entries[entry.crate] = entry
+            key = entry.crate if entry.crate not in entries or entries[entry.crate].ecosystem == entry.ecosystem else f"{entry.ecosystem}:{entry.crate}"
+            entries[key] = entry
     return Catalog(version=version, entries=entries)

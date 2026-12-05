@@ -217,3 +217,13 @@ def test_cbom_does_not_merge_incompatible_findings_for_one_algorithm():
     assert len(assets) == 2
     assert {asset["bom-ref"] for asset in assets} == {"crypto:shl-0123456789abcdef", "crypto:shl-fedcba9876543210"}
     assert {prop["value"] for asset in assets for prop in asset.get("properties", []) if prop["name"] == "shorline:severity"} == {"high", "low"}
+
+
+def test_cbom_uses_ecosystem_purls():
+    result = sample_result()
+    result.inventory[0].ecosystem = "npm"
+    result.inventory[0].crate = "jose"
+    instance = json.loads(render_cbom(result))
+    validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
+    library = next(component for component in instance["components"] if component["type"] == "library")
+    assert library["purl"] == "pkg:npm/jose@0.10.0"

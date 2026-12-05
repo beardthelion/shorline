@@ -42,6 +42,8 @@ class DependencyEvidence:
     source: str = "D1"
     class_name: str = "Q10"
     confidence: str = "low"
+    ecosystem: str = "rust"
+    scope: str = "normal"
 
 
 def _dependency_name(value: str) -> str:
@@ -166,6 +168,8 @@ def scan_lockfiles(scan_root: Path, registry: Registry, catalog: Catalog) -> lis
             if package.name not in catalog.entries:
                 continue
             entry = catalog.entries[package.name]
+            if entry.ecosystem != "rust":
+                continue
             if not catalog_version_matches(entry.versions, package.version):
                 continue
             evidence.append(
@@ -175,6 +179,7 @@ def scan_lockfiles(scan_root: Path, registry: Registry, catalog: Catalog) -> lis
                     lockfile_path=relative,
                     line=package.line,
                     capabilities=sorted(entry.provides),
+                    ecosystem="rust",
                 )
             )
     return sorted(evidence, key=lambda item: (item.lockfile_path, item.crate_name))

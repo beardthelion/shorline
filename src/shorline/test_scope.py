@@ -148,7 +148,12 @@ def _cached_test_line_ranges(path: str, _mtime_ns: int) -> tuple[tuple[int, int]
 def is_test_path(relative_path: str) -> bool:
     parts = Path(relative_path).parts
     name = parts[-1] if parts else ""
-    return "tests" in parts or "test" in parts or name in {"tests.rs", "test.rs", "test_support.rs"}
+    if "tests" in parts or "test" in parts or "__tests__" in parts or name in {"tests.rs", "test.rs", "test_support.rs"}:
+        return True
+    if name.endswith("_test.go") or (name.startswith("test_") and name.endswith(".py")) or name.endswith("_test.py"):
+        return True
+    stem, dot, ext = name.rpartition(".")
+    return bool(dot) and ext in {"js", "ts", "jsx", "tsx", "mjs", "cjs"} and (stem.endswith(".test") or stem.endswith(".spec"))
 
 
 def is_test_location(scan_root: Path, relative_path: str, line: int) -> bool:

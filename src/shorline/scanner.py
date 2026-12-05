@@ -9,6 +9,9 @@ from shorline.catalog import Catalog, CatalogValidationError, load_catalog
 from shorline.classifier import attach_dependency_evidence, deduplicate_findings, finding_from_match, suppress_bounded_signature_overlap
 from shorline.ids import stable_finding_id
 from shorline.lockfile import DependencyEvidence, LockfileParseError, scan_lockfiles
+from shorline.lockfile_go import scan_go_lockfiles
+from shorline.lockfile_js import scan_js_lockfiles
+from shorline.lockfile_python import scan_python_lockfiles
 from shorline.manifest import ManifestParseError, ProviderEvidence, scan_manifests
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
 from shorline.registry import Registry, RegistryValidationError, load_registry
@@ -50,7 +53,7 @@ def load_scan_data(catalog_override: Path | None = None) -> tuple[Registry, Cata
 def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
     path = item.lockfile_path
     algorithm = "unresolved-crypto"
-    rule_id = f"shl.rust.q10.dependency.{item.crate_name}.{item.crate_version}"
+    rule_id = f"shl.{item.ecosystem}.q10.dependency.{item.crate_name}.{item.crate_version}"
     location = Location(path=path, line=item.line)
     return Finding(
         id=stable_finding_id(rule_id, path, algorithm),
@@ -71,14 +74,17 @@ def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
             )
         ],
         context="undeclared",
-        refs=catalog.entries[item.crate_name].refs,
-        note=f"cryptographic crate {item.crate_name} is present in the dependency graph, but no usage was resolved",
+        refs=(catalog.lookup(item.crate_name, item.ecosystem) or catalog.entries.get(item.crate_name)).refs,
+        note=f"cryptographic package {item.crate_name} is present in the dependency graph, but no usage was resolved",
+        scope=item.scope,
+        ecosystem=item.ecosystem,
     )
 
 
 def provider_finding(item: ProviderEvidence, registry: Registry, catalog: Catalog) -> Finding:
     path = item.manifest_path
-    rule_id = f"shl.rust.{item.class_name.lower()}.provider.{item.crate_name}"
+    ecosystem = "go" if item.crate_name == "crypto/tls" else "rust"
+    rule_id = f"shl.{ecosystem}.{item.class_name.lower()}.provider.{item.crate_name}"
     severity = "info" if item.class_name == "Q4" else "medium"
     exposure = "mitigated" if item.class_name == "Q4" else "hndl"
     location = Location(path=path, line=item.line)
@@ -107,6 +113,7 @@ def provider_finding(item: ProviderEvidence, registry: Registry, catalog: Catalo
         refs=refs,
         note=f"{item.crate_name} TLS configuration {'prefers a hybrid key exchange' if item.class_name == 'Q4' else 'selects a classical-only TLS provider'}",
         scope=item.scope,
+        ecosystem=ecosystem,
     )
 
 
@@ -140,15 +147,23 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     registry, catalog = load_scan_data(catalog_override)
     try:
         dependency_evidence = scan_lockfiles(scan_root.resolve(), registry, catalog)
+        go_dependencies, go_providers = scan_go_lockfiles(scan_root.resolve(), catalog)
+        dependency_evidence.extend(go_dependencies)
+        dependency_evidence.extend(scan_js_lockfiles(scan_root.resolve(), catalog))
+        dependency_evidence.extend(scan_python_lockfiles(scan_root.resolve(), catalog))
         locked_versions: dict[str, set[str]] = {}
         for item in dependency_evidence:
-            locked_versions.setdefault(item.crate_name, set()).add(item.crate_version)
-        provider_evidence = scan_manifests(
+            if item.ecosystem == "rust":
+                locked_versions.setdefault(item.crate_name, set()).add(item.crate_version)
+        provider_evidence = list(go_providers)
+        provider_evidence.extend(scan_manifests(
             scan_root.resolve(),
             cargo_metadata_path=cargo_metadata_path,
             locked_versions=locked_versions,
-        )
-        semgrep_matches = run_semgrep(scan_root.resolve(), repository_root() / "rules" / "rust")
+        ))
+        rules_root = repository_root() / "rules"
+        rule_dirs = [path for path in sorted(rules_root.iterdir()) if path.is_dir()]
+        semgrep_matches = run_semgrep(scan_root.resolve(), rule_dirs)
     except (LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
 
@@ -181,6 +196,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
                     locations=finding.locations,
                     crate=item.crate_name,
                     version=item.crate_version,
+                    ecosystem=item.ecosystem,
                 )
             )
 
@@ -193,6 +209,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
                 function=finding.function,
                 locations=finding.locations,
                 crate=item.crate_name,
+                ecosystem="go" if item.crate_name == "crypto/tls" else "rust",
             )
         )
 
@@ -202,6 +219,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
                 algorithm=finding.algorithm,
                 function=finding.function,
                 locations=finding.locations,
+                ecosystem=finding.ecosystem,
             )
         )
     findings.extend(semgrep_findings)

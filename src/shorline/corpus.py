@@ -89,7 +89,7 @@ def _matches(label: dict, finding: Finding) -> bool:
 def _case_text(case: Path) -> str:
     parts = []
     for path in sorted(case.rglob("*")):
-        if path.is_file() and path.name != "labels.toml" and path.suffix in {".rs", ".toml"}:
+        if path.is_file() and path.name != "labels.toml" and path.suffix in {".rs", ".toml", ".go", ".js", ".ts", ".jsx", ".tsx", ".py", ".json", ".txt", ".lock"} or path.name in {"go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "requirements.txt"}:
             try:
                 parts.append(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):
@@ -155,7 +155,10 @@ def _scan_case(case: Path) -> CaseReport:
 
 def _rule_ids(rules_dir: Path) -> set[str]:
     ids = set()
-    for path in sorted(rules_dir.glob("*.yaml")):
+    paths = sorted(rules_dir.glob("*.yaml")) if rules_dir.is_dir() and (rules_dir / "rust").is_dir() is False else []
+    if not paths and rules_dir.is_dir():
+        paths = sorted(path for language_dir in rules_dir.iterdir() if language_dir.is_dir() for path in language_dir.glob("*.yaml"))
+    for path in paths:
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         for rule in data.get("rules", []):
             ids.add(rule["id"])
@@ -178,7 +181,7 @@ def validate_corpus(corpus_dir: Path, max_workers: int | None = None, enforce_ru
     cases.sort(key=lambda item: item.name)
 
     failures = [failure for case in cases for failure in case.failures]
-    coverage = {rule_id: {"positive": False, "negative": False} for rule_id in _rule_ids(repository_root() / "rules" / "rust")}
+    coverage = {rule_id: {"positive": False, "negative": False} for rule_id in _rule_ids(repository_root() / "rules")}
     for case in case_dirs:
         try:
             expect, forbid, _fixed_twin_of = _load_labels(case / "labels.toml")

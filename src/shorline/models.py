@@ -53,6 +53,7 @@ class Finding:
     suppressed: bool = False
     crate: str | None = None
     scope: str = "normal"
+    ecosystem: str = "rust"
 
     def primary_path(self) -> str:
         return self.locations[0].path if self.locations else ""
@@ -88,6 +89,7 @@ class Finding:
             "gating": self.gating,
             "suppressed": self.suppressed,
             "scope": self.scope,
+            "ecosystem": self.ecosystem,
         }
 
 
@@ -98,6 +100,7 @@ class InventoryItem:
     locations: list[Location] = field(default_factory=list)
     crate: str | None = None
     version: str | None = None
+    ecosystem: str = "rust"
 
     def to_dict(self) -> dict[str, Any]:
         result: dict[str, Any] = {
@@ -109,6 +112,8 @@ class InventoryItem:
             result["crate"] = self.crate
         if self.version is not None:
             result["version"] = self.version
+        if self.ecosystem != "rust":
+            result["ecosystem"] = self.ecosystem
         return result
 
 

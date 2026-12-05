@@ -69,7 +69,7 @@ def parse_semgrep_output(text: str, scan_root: Path) -> list[SemgrepMatch]:
     return sorted(matches, key=lambda item: (item.path, item.line, item.rule_id))
 
 
-def run_semgrep(scan_root: Path, rules_dir: Path, timeout_seconds: int = 120) -> list[SemgrepMatch]:
+def run_semgrep(scan_root: Path, rules_dir: Path | list[Path], timeout_seconds: int = 120) -> list[SemgrepMatch]:
     command = [
         "semgrep",
         "scan",
@@ -78,8 +78,7 @@ def run_semgrep(scan_root: Path, rules_dir: Path, timeout_seconds: int = 120) ->
         "--disable-version-check",
         "--no-rewrite-rule-ids",
         "--no-git-ignore",
-        "--config",
-        str(rules_dir),
+        *sum((["--config", str(path)] for path in ([rules_dir] if isinstance(rules_dir, Path) else rules_dir)), []),
         str(scan_root),
     ]
     try:

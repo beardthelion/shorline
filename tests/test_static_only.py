@@ -69,6 +69,12 @@ def test_test_file_paths_are_test_scope():
     assert is_test_path("tests/integration.rs")
     assert is_test_path("src/test_support.rs")
     assert not is_test_path("src/attestation.rs")
+    assert is_test_path("server/handler_test.go")
+    assert is_test_path("web/crypto.test.ts")
+    assert is_test_path("web/__tests__/crypto.js")
+    assert is_test_path("test_crypto.py")
+    assert is_test_path("crypto_test.py")
+    assert not is_test_path("crypto.py")
 
 
 def _unshare_net_available() -> bool:
