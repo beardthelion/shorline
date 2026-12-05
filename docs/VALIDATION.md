@@ -1,0 +1,127 @@
+# Twigpine validation report
+
+Date: 2026-12-04
+Target: `twigpine/node` at `cc9ad3f86f2bd41728ecd8f1515db47c1088b2ca`
+Scanner: shorline 0.1.0, registry 0.1.0, catalog 0.1.0
+
+The target was cloned into a temporary directory and scanned read-only. No files in the target checkout were modified.
+
+## Command and policy
+
+```console
+$ shorline scan /tmp/shorline-twigpine \
+    --policy /tmp/twigpine-shorline.toml \
+    --json /tmp/twigpine-shorline.json \
+    --cbom /tmp/twigpine-shorline.cbom.json \
+    --sarif /tmp/twigpine-shorline.sarif
+```
+
+The policy declared the facts that Appendix A says the scanner cannot see: public long-lived withheld blobs, private Postgres transport, long-lived provenance artifacts, permanent ANS-104 anchors, and non-rotatable `did:key` identities.
+
+```toml
+[gating]
+min_severity = "high"
+min_confidence = "medium"
+classes = ["Q2", "Q3", "Q5", "Q6"]
+horizon_years = 10
+
+[[surfaces]]
+name = "withheld-blobs"
+paths = ["crates/twigpine-core/src/encrypt.rs", "crates/twigpine-node/src/encrypted_pin.rs"]
+data_lifetime_years = 10
+ciphertext_exposure = "public"
+
+[[surfaces]]
+name = "postgres"
+paths = ["crates/twigpine-node/src/db/**", "crates/twigpine-node/Cargo.toml"]
+ciphertext_exposure = "private"
+
+[[surfaces]]
+name = "provenance-certificates"
+paths = [
+  "crates/twigpine-node/src/cert.rs",
+  "crates/twigpine-core/src/cert.rs",
+  "crates/twigpine-attest/src/**",
+  "crates/twigpine-core/src/model/manifest.rs"
+]
+signature_lifetime_years = 10
+ciphertext_exposure = "public"
+
+[[surfaces]]
+name = "permanent-arweave-anchors"
+paths = ["crates/twigpine-node/src/ans104.rs"]
+signature_lifetime_years = 20
+ciphertext_exposure = "public"
+
+[[surfaces]]
+name = "did-key-identities"
+paths = [
+  "crates/twigpine-core/src/did.rs",
+  "crates/twigpine-core/src/identity.rs",
+  "crates/twigpine-attest/src/attestation.rs"
+]
+identity_rotatable = false
+```
+
+## Run result
+
+Wall clock: 24.0 seconds. User CPU: 49.7 seconds. Exit code: 1, expected because five gating findings remained unsuppressed.
+
+Native output summary: 87 findings and 165 inventory entries. Severity counts were 5 high, 14 medium, 41 low and 27 info. The output carried 20 agility labels. Class counts were Q0 26, Q1 1, Q2 1, Q3 2, Q4 1, Q5 2, Q6 15, Q7 1, Q8 4 and Q10 34. Repeated locations of the same rule, path and algorithm are merged into one finding with multiple locations, so these counts are lower than the raw Semgrep match count.
+
+The five gating findings were the public withheld-blob X25519 wrap, the two `did:key` identity constructions, and the two ANS-104 Ed25519 sign/verify paths under the declared 20-year lifetime.
+
+## Row-by-row comparison
+
+| Appendix A row | Result | Evidence in the scan | Decision |
+|---|---|---|---|
+| Identity keypair, `ed25519_dalek` types in the public API | Match | A5 at `twigpine-core/src/identity.rs:34`, `:88` and `:117`, plus related concrete key exposures in `did.rs` and `encrypt.rs` | Correct. The repeated locations are distinct public API exposures, not duplicates. |
+| Withheld-blob envelope, X25519 wrap of a content key | Partial match | Q2 high at `twigpine-core/src/encrypt.rs:136` | The cryptographic wrap is correct. `encrypted_pin.rs` calls the helper rather than the primitive, so it has no separate source hit under the single-file rules. The missing wrap-algorithm agility tag is accepted as a Phase 1 single-file and format-semantics limitation. |
+| Outbound HTTPS, reqwest 0.12 `rustls-tls` selecting ring | Match | Q3 medium with A7 at root `Cargo.toml:54` | Correct. It remains undeclared because the policy does not claim what data crosses outbound HTTPS. |
+| libp2p-quic and libp2p-tls through aws-lc-rs, `prefer-post-quantum` | Match | Q4 info at `twigpine-node/Cargo.toml:90` | Correct. The scan reports configuration capability, not runtime negotiation. |
+| `did:key` Ed25519 identities | Match | Q5 high with A1 at `twigpine-core/src/did.rs:21`; A3 at `did.rs:110` | Correct. A second Q5 at `twigpine-attest/src/attestation.rs:30` is a parallel implementation of the same construction and is a true positive. |
+| RFC 9421 request signatures | Match | Q7 low at `twigpine-core/src/http_sig.rs:288`; A1 at `:290`; A4 at `:44` with low confidence | Correct. The 300-second window places it in Q7. Duplicate Q6 at the bounded call is suppressed. |
+| P2P gossip signature check with exactly 86 base64url characters | Partial match | A2 at `twigpine-node/src/p2p/mod.rs:511`; conservative Q6 low-confidence at `:426` | The length check is correct. The verification call is hidden behind `identity::verify`, and freshness is enforced in another function, so the Q7 classification is a Phase 1 cross-function miss. The conservative Q6 is retained at low confidence. |
+| Node push receipts | Match | Q6 medium at `twigpine-node/src/cert.rs:218` | Correct for the exposure class. A8 is absent because cross-file versioned-format analysis is explicitly deferred to Phase 2. |
+| Ref-update certificates and attestations | Match | Q6 medium at `twigpine-core/src/cert.rs:144` and `:158`, and at `twigpine-attest/src/attestation.rs:85` and `:129`; A2 at `cert.rs:241`; A5 at related public APIs | Correct. Agility evidence is partial rather than absent. |
+| ANS-104 / Arweave anchors | Match | Q6 at `twigpine-node/src/ans104.rs:928` and `:981`; Q8 at `:96`; A2 at `:957` | Correct. The scan rates Q6 high because the policy declares a 20-year artifact lifetime, while the manual review said medium. This is an intentional policy-driven severity difference, not a classification mismatch. |
+| UCAN tokens, `exp` optional | Match | Q6 medium with low confidence at `twigpine-core/src/ucan.rs:312` and `:457` | Correct. The scan cannot prove a universal lifetime bound, so it keeps confidence low. |
+| Operator heartbeat, secp256k1 on Base | Match | Q8 at `twigpine-node/src/operator.rs:119` | Correct. |
+| SHA-256, HKDF, HMAC-SHA256 and XChaCha20-Poly1305 | Match | 31 Q0 inventory findings, including SHA-256, SHA-384, HMAC-SHA256, HKDF-SHA256 and XChaCha20-Poly1305 uses | Correct. These are informational inventory findings and never gate. |
+| Git object ids with SHA-1 | Match | Q1 low at `twigpine-node/src/git/store.rs:33` | Correct. |
+| Postgres TLS through sqlx rustls ring | Match | Q3 low with A7 at `twigpine-node/Cargo.toml:130` | Correct. The declared private-network context lowers severity from medium to low. |
+
+## Extras and false-positive review
+
+The scan reports additional Q8 chain-key use in `twigpine-cli/src/name.rs` and `twigpine-cli/src/node_stake.rs`. Manual review confirms these are real external-chain signing or signer-construction paths. They are true positives that the appendix row for the operator heartbeat did not enumerate.
+
+The scan reports low-confidence Q6 at the general identity signing wrappers, the arbitrary-message CLI signing command, icaptcha verification and the P2P event signer. These are conservative consequences of SHL-5.2: no expiry is visible at the cryptographic call, so the scanner cannot prove the artifact is ephemeral. They are not medium-confidence claims.
+
+The remaining Q10 findings are low-confidence unresolved dependency evidence. They are inventory noise by design and never gate.
+
+After manual review, no medium or high-confidence false positives remain in the final output.
+
+## Misses and accepted differences
+
+1. A8 versioned-format analysis is absent. This is accepted for Phase 1 because it needs cross-file reasoning and is deferred by OQ-7.
+2. `encrypted_pin.rs` has no separate Q2 hit because it uses the `encrypt.rs` helper. This is accepted single-file static behavior.
+3. The P2P gossip verification path is conservative Q6 rather than Q7 because verification and freshness enforcement are indirect. This needs cross-function analysis.
+4. The envelope key-wrap algorithm is implicit even though the body cipher has an `alg` field. The current A4 rule is signed-structure oriented and does not model that encryption-format distinction.
+5. The ANS-104 severity is high under the declared 20-year lifetime. The manual review's medium rating was judgment-based; the scanner follows the declared policy consistently.
+
+## Rule and implementation fixes made during validation
+
+- Dependency evidence attachment now iterates over a snapshot. Appending evidence while iterating the same list previously caused unbounded memory growth on the real scan.
+- The broad `did:key` regex was removed after it produced more than a thousand false positives on ordinary DID strings.
+- secp256k1 external-key detection was tightened away from imports and comments toward actual signer construction.
+- Hardcoded-algorithm detection now ignores documentation comments.
+- Identifier-cap detection now recognizes named constants such as `MAX_METHOD_ID_LEN` and no longer treats Git object-id length validation as a key-identifier cap.
+- `sign_b64` and issuer-style signing calls are detected, which covers certificates and UCAN issuance.
+- ANS-104 sigtype 2 now has a Q8 rule.
+- sqlx `runtime-tokio-rustls` is classified as the ring-backed TLS provider.
+- Test-only files and `#[cfg(test)]` regions are excluded from source findings.
+- Lockfile-only catalog entries now contribute algorithm inventory entries.
+
+## Reproduction caveat
+
+The `/tmp` scan outputs are ephemeral. To reproduce, clone the target at the pinned commit, copy the policy above into a file, and run the command at the top of this report from the shorline repository.
