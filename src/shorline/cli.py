@@ -28,6 +28,7 @@ def build_parser() -> argparse.ArgumentParser:
     scan.add_argument("--baseline", type=Path, metavar="PATH")
     scan.add_argument("--catalog", type=Path, metavar="PATH")
     scan.add_argument("--cargo-metadata", type=Path, metavar="PATH")
+    scan.add_argument("--merge-cbom", type=Path, metavar="PATH", action="append", default=[])
     scan.add_argument("--as-of", metavar="YYYY-MM-DD")
     scan.add_argument("--include-info", action="store_true")
 
@@ -69,7 +70,7 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        result = scan_target(scan_root, catalog_override=args.catalog, cargo_metadata_path=args.cargo_metadata)
+        result = scan_target(scan_root, catalog_override=args.catalog, cargo_metadata_path=args.cargo_metadata, merge_cbom_paths=args.merge_cbom)
         policy_path = args.policy
         if policy_path is None and (scan_root / "shorline.toml").is_file():
             policy_path = scan_root / "shorline.toml"

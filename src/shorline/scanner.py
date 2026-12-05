@@ -7,6 +7,7 @@ from pathlib import Path
 from shorline import TAXONOMY_VERSION, __version__
 from shorline.artifacts import ArtifactScanError, scan_artifacts
 from shorline.catalog import Catalog, CatalogValidationError, load_catalog
+from shorline.cbom_import import CbomImportError, load_external_cbom, merge_external_cbom
 from shorline.classifier import attach_dependency_evidence, deduplicate_findings, finding_from_match, suppress_bounded_signature_overlap
 from shorline.ids import stable_finding_id
 from shorline.lockfile import DependencyEvidence, LockfileParseError, scan_lockfiles
@@ -147,9 +148,13 @@ def cross_check_provider_installations(findings: list[Finding], provider_evidenc
         finding.id = stable_finding_id(finding.rule_id, finding.primary_path(), finding.algorithm)
 
 
-def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_metadata_path: Path | None = None) -> ScanResult:
+def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_metadata_path: Path | None = None, merge_cbom_paths: list[Path] | None = None) -> ScanResult:
     require_semgrep()
     registry, catalog = load_scan_data(catalog_override)
+    try:
+        imported_cboms = [load_external_cbom(path, registry) for path in (merge_cbom_paths or [])]
+    except CbomImportError as exc:
+        raise OperationalError(str(exc)) from exc
     try:
         dependency_evidence = scan_lockfiles(scan_root.resolve(), registry, catalog)
         go_dependencies, go_providers = scan_go_lockfiles(scan_root.resolve(), catalog)
@@ -232,7 +237,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     findings.extend(semgrep_findings)
     findings = suppress_bounded_signature_overlap(deduplicate_findings(findings))
 
-    return ScanResult(
+    result = ScanResult(
         versions={
             "tool": __version__,
             "taxonomy": TAXONOMY_VERSION,
@@ -244,3 +249,6 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         inventory=inventory,
         registry_entries=registry.entries,
     )
+    for imported in imported_cboms:
+        merge_external_cbom(result, imported)
+    return result

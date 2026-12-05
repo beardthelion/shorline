@@ -54,6 +54,8 @@ class Finding:
     crate: str | None = None
     scope: str = "normal"
     ecosystem: str = "rust"
+    bom_ref: str | None = None
+    cbom_properties: list[dict[str, str]] | None = None
 
     def primary_path(self) -> str:
         return self.locations[0].path if self.locations else ""

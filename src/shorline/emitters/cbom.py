@@ -146,6 +146,14 @@ def _crypto_component(
     if finding is not None:
         properties.append({"name": "shorline:finding_id", "value": finding.id})
         properties.sort(key=lambda item: item["name"])
+    if finding is not None and finding.cbom_properties:
+        existing = {(item["name"], item["value"]) for item in properties}
+        for item in finding.cbom_properties:
+            key = (item.get("name"), item.get("value"))
+            if key[0] is not None and key[1] is not None and key not in existing:
+                properties.append({"name": key[0], "value": key[1]})
+                existing.add(key)
+        properties.sort(key=lambda item: (item["name"], item["value"]))
     if properties:
         component["properties"] = properties
     return component
@@ -200,7 +208,7 @@ def render_cbom(result: ScanResult) -> str:
                 ecosystem=finding.ecosystem if finding else "rust",
                 finding=finding,
                 registry_entries=result.registry_entries,
-                bom_ref=f"crypto:{finding.id}",
+                bom_ref=finding.bom_ref or f"crypto:{finding.id}",
             )
         )
 
