@@ -1,7 +1,9 @@
 from pathlib import Path
 
 from shorline.catalog import load_catalog
-from shorline.lockfile import DependencyEvidence, discover_lockfiles, parse_lockfile, scan_lockfiles
+import pytest
+
+from shorline.lockfile import DependencyEvidence, LockfileParseError, discover_lockfiles, parse_lockfile, scan_lockfiles
 from shorline.registry import load_registry
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -118,3 +120,15 @@ def test_multiple_lockfiles_have_deterministic_order(tmp_path):
     evidence = scan_lockfiles(tmp_path, registry, catalog)
 
     assert [item.lockfile_path for item in evidence] == ["a-member/Cargo.lock", "z-member/Cargo.lock"]
+
+
+def test_discover_lockfiles_fails_closed_on_unreadable_directory(tmp_path):
+    write_lock(tmp_path / "Cargo.lock")
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    blocked.chmod(0)
+    try:
+        with pytest.raises(LockfileParseError, match="cannot discover lockfiles"):
+            discover_lockfiles(tmp_path)
+    finally:
+        blocked.chmod(0o700)

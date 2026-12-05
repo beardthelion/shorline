@@ -1,7 +1,9 @@
 import json
 from pathlib import Path
 
-from shorline.manifest import discover_manifests, parse_manifest, scan_manifests
+import pytest
+
+from shorline.manifest import ManifestParseError, discover_manifests, parse_manifest, scan_manifests
 
 
 def write_manifest(path: Path, body: str) -> None:
@@ -241,3 +243,15 @@ libp2p-tls = "0.7"
     assert evidence[0].class_name == "Q4"
     assert evidence[0].provider == "aws-lc-rs"
     assert evidence[0].algorithm == "x25519mlkem768"
+
+
+def test_discover_manifests_fails_closed_on_unreadable_directory(tmp_path):
+    write_manifest(tmp_path / "Cargo.toml", '[package]\nname = "root"\nversion = "0.1.0"\n')
+    blocked = tmp_path / "blocked"
+    blocked.mkdir()
+    blocked.chmod(0)
+    try:
+        with pytest.raises(ManifestParseError, match="cannot discover manifests"):
+            discover_manifests(tmp_path)
+    finally:
+        blocked.chmod(0o700)

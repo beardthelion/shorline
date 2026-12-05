@@ -37,6 +37,19 @@ def parse_semgrep_output(text: str, scan_root: Path) -> list[SemgrepMatch]:
         raw = json.loads(text)
     except json.JSONDecodeError as exc:
         raise SemgrepExecutionError(f"semgrep did not produce valid JSON: {exc}") from exc
+    errors = raw.get("errors", [])
+    if errors:
+        details = []
+        for error in errors:
+            if isinstance(error, dict):
+                error_type = str(error.get("type", "unknown"))
+                message = str(error.get("message", ""))
+                path = str(error.get("path", ""))
+                detail = error_type if not message else f"{error_type}: {message}"
+                details.append(f"{path}: {detail}" if path else detail)
+            else:
+                details.append(str(error))
+        raise SemgrepExecutionError("semgrep analysis incomplete: " + "; ".join(details))
     matches: list[SemgrepMatch] = []
     for result in raw.get("results", []):
         extra = result.get("extra", {})
@@ -62,6 +75,7 @@ def run_semgrep(scan_root: Path, rules_dir: Path, timeout_seconds: int = 120) ->
         "scan",
         "--json",
         "--metrics=off",
+        "--disable-version-check",
         "--no-rewrite-rule-ids",
         "--no-git-ignore",
         "--config",

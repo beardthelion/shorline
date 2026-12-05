@@ -118,7 +118,12 @@ def parse_manifest(path: Path) -> Manifest:
 def discover_manifests(scan_root: Path) -> list[Path]:
     root = scan_root.resolve()
     found: list[Path] = []
-    for directory, dirnames, filenames in os.walk(root, followlinks=False):
+    walk_errors: list[OSError] = []
+
+    def record_walk_error(error: OSError) -> None:
+        walk_errors.append(error)
+
+    for directory, dirnames, filenames in os.walk(root, followlinks=False, onerror=record_walk_error):
         dirnames[:] = sorted(
             name
             for name in dirnames
@@ -128,6 +133,9 @@ def discover_manifests(scan_root: Path) -> list[Path]:
             candidate = Path(directory) / "Cargo.toml"
             if not candidate.is_symlink() and candidate.resolve().is_relative_to(root):
                 found.append(candidate)
+    if walk_errors:
+        detail = "; ".join(str(error) for error in walk_errors)
+        raise ManifestParseError(f"cannot discover manifests under {root}: {detail}")
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())
 
 

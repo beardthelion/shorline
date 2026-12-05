@@ -44,3 +44,33 @@ def test_run_semgrep_raises_operational_error(monkeypatch, tmp_path):
 
     with pytest.raises(SemgrepExecutionError, match="semgrep"):
         run_semgrep(tmp_path, tmp_path)
+
+
+def test_run_semgrep_disables_version_check(monkeypatch, tmp_path):
+    commands = []
+
+    def complete(command, **kwargs):
+        commands.append(command)
+        return subprocess.CompletedProcess(command, 0, stdout='{"results":[],"errors":[]}', stderr="")
+
+    monkeypatch.setattr(subprocess, "run", complete)
+
+    assert run_semgrep(tmp_path, tmp_path) == []
+    assert "--disable-version-check" in commands[0]
+
+
+def test_semgrep_exit_zero_with_analysis_errors_is_incomplete(monkeypatch, tmp_path):
+    payload = json.dumps(
+        {
+            "results": [],
+            "errors": [{"type": "PartialParsing", "message": "could not parse src/broken.rs"}],
+        }
+    )
+
+    def complete(command, **kwargs):
+        return subprocess.CompletedProcess(command, 0, stdout=payload, stderr="")
+
+    monkeypatch.setattr(subprocess, "run", complete)
+
+    with pytest.raises(SemgrepExecutionError, match="analysis incomplete"):
+        run_semgrep(tmp_path, tmp_path)
