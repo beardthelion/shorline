@@ -169,3 +169,24 @@ def test_dev_and_build_scope_never_gate_by_default(tmp_path):
     apply_policy(result_with(finding), policy_path=None, baseline_path=None, as_of=None)
 
     assert finding.gating is False
+
+
+def test_recursive_surface_globs_are_scan_root_anchored():
+    from shorline.policy import Surface
+
+    surface = Surface(name="source", paths=("src/**/*.rs",))
+
+    assert surface.matches("src/x.rs")
+    assert surface.matches("src/net/x.rs")
+    assert not surface.matches("tests/fixtures/src/net/x.rs")
+    assert not surface.matches("mysrc/net/x.rs")
+
+
+def test_single_star_surface_globs_do_not_cross_directories_or_suffixes():
+    from shorline.policy import Surface
+
+    surface = Surface(name="source", paths=("src/*.rs",))
+
+    assert surface.matches("src/x.rs")
+    assert not surface.matches("src/net/x.rs")
+    assert not surface.matches("src-other/x.rs")

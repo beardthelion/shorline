@@ -1,9 +1,10 @@
 from __future__ import annotations
 
 import datetime as dt
+import fnmatch
 import tomllib
 from dataclasses import dataclass, field
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 
 from shorline.models import ScanResult
 
@@ -17,6 +18,41 @@ class PolicyError(Exception):
     pass
 
 
+def _normalized_segments(path: str) -> tuple[str, ...] | None:
+    stripped = path.replace("\\", "/").strip()
+    if stripped.startswith("/"):
+        return None
+    segments = tuple(segment for segment in stripped.split("/") if segment not in {"", "."})
+    if not segments or any(segment == ".." for segment in segments):
+        return None
+    return segments
+
+
+def _match_segments(pattern: tuple[str, ...], path: tuple[str, ...], pattern_index: int = 0, path_index: int = 0) -> bool:
+    if pattern_index == len(pattern):
+        return path_index == len(path)
+    segment = pattern[pattern_index]
+    if segment == "**":
+        if pattern_index == len(pattern) - 1:
+            return True
+        return any(
+            _match_segments(pattern, path, pattern_index + 1, next_path_index)
+            for next_path_index in range(path_index, len(path) + 1)
+        )
+    if path_index == len(path):
+        return False
+    return fnmatch.fnmatchcase(path[path_index], segment) and _match_segments(pattern, path, pattern_index + 1, path_index + 1)
+
+
+def glob_matches(pattern: str, path: str) -> bool:
+    """Match a scan-root-relative glob with recursive zero-or-more ``**`` segments."""
+    pattern_segments = _normalized_segments(pattern)
+    path_segments = _normalized_segments(path)
+    if pattern_segments is None or path_segments is None:
+        return False
+    return _match_segments(pattern_segments, path_segments)
+
+
 @dataclass(frozen=True)
 class Surface:
     name: str
@@ -27,7 +63,7 @@ class Surface:
     identity_rotatable: bool | None = None
 
     def matches(self, path: str) -> bool:
-        return any(PurePosixPath(path).match(pattern) for pattern in self.paths)
+        return any(glob_matches(pattern, path) for pattern in self.paths)
 
 
 @dataclass(frozen=True)
@@ -68,7 +104,7 @@ def _choice(value: object, allowed: set[str], field_name: str, default: str) -> 
 def load_policy(path: Path) -> Policy:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise PolicyError(f"invalid policy file {path}: {exc}") from exc
 
     gating = data.get("gating", {})
@@ -131,7 +167,7 @@ def load_policy(path: Path) -> Policy:
 def load_baseline(path: Path) -> list[BaselineEntry]:
     try:
         data = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise PolicyError(f"invalid baseline file {path}: {exc}") from exc
     entries = []
     for index, item in enumerate(data.get("entries", []), start=1):
