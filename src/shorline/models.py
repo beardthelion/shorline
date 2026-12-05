@@ -71,7 +71,7 @@ class Finding:
         )
 
     def to_dict(self) -> dict[str, Any]:
-        return {
+        result = {
             "id": self.id,
             "rule_id": self.rule_id,
             "class": self.class_name,
@@ -89,8 +89,10 @@ class Finding:
             "gating": self.gating,
             "suppressed": self.suppressed,
             "scope": self.scope,
-            "ecosystem": self.ecosystem,
         }
+        if self.ecosystem != "rust":
+            result["ecosystem"] = self.ecosystem
+        return result
 
 
 @dataclass

@@ -10,6 +10,7 @@ from shorline.lockfile import DependencyEvidence, LockfileParseError, catalog_ve
 
 
 def normalize_name(name: str) -> str:
+    name = re.sub(r"\[.*\]", "", name)
     return re.sub(r"[-_.]+", "-", name).lower()
 
 

@@ -8,3 +8,5 @@ examples = [
  'algorithms==["RS256"]',
  'len(sig) == = 64',
 ]
+import hashlib
+hashlib.md5(b"x", usedforsecurity=False)

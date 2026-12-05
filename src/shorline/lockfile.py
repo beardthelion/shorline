@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import os
 import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -89,27 +88,12 @@ def parse_lockfile(path: Path) -> Lockfile:
 
 
 def discover_lockfiles(scan_root: Path) -> list[Path]:
-    root = scan_root.resolve()
-    found: list[Path] = []
-    walk_errors: list[OSError] = []
+    from shorline.discovery import discover_named_files
 
-    def record_walk_error(error: OSError) -> None:
-        walk_errors.append(error)
-
-    for directory, dirnames, filenames in os.walk(root, followlinks=False, onerror=record_walk_error):
-        dirnames[:] = sorted(
-            name
-            for name in dirnames
-            if name not in {".git", "target"} and not (Path(directory) / name).is_symlink()
-        )
-        if "Cargo.lock" in filenames:
-            candidate = Path(directory) / "Cargo.lock"
-            if not candidate.is_symlink() and candidate.resolve().is_relative_to(root):
-                found.append(candidate)
-    if walk_errors:
-        detail = "; ".join(str(error) for error in walk_errors)
-        raise LockfileParseError(f"cannot discover lockfiles under {root}: {detail}")
-    return sorted(found, key=lambda path: path.relative_to(root).as_posix())
+    try:
+        return discover_named_files(scan_root, {"Cargo.lock"}, ignored={".git", "target"}, description="lockfiles")
+    except ValueError as exc:
+        raise LockfileParseError(str(exc)) from exc
 
 
 def _compare(version: tuple[int, int, int], operator: str, bound: tuple[int, int, int]) -> bool:

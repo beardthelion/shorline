@@ -227,3 +227,23 @@ def test_cbom_uses_ecosystem_purls():
     validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
     library = next(component for component in instance["components"] if component["type"] == "library")
     assert library["purl"] == "pkg:npm/jose@0.10.0"
+
+
+def test_rust_output_omits_default_ecosystem_and_non_rust_carries_it():
+    result = sample_result()
+    rendered = result.to_dict()
+    assert "ecosystem" not in rendered["findings"][0]
+    result.findings[0].ecosystem = "npm"
+    result.inventory[0].ecosystem = "npm"
+    rendered = result.to_dict()
+    assert rendered["findings"][0]["ecosystem"] == "npm"
+    assert rendered["inventory"][0]["ecosystem"] == "npm"
+
+
+def test_cbom_encodes_scoped_npm_purl():
+    result = sample_result()
+    result.inventory[0].crate = "@noble/curves"
+    result.inventory[0].ecosystem = "npm"
+    instance = json.loads(render_cbom(result))
+    library = next(component for component in instance["components"] if component["type"] == "library")
+    assert library["purl"] == "pkg:npm/%40noble/curves@0.10.0"

@@ -155,13 +155,13 @@ def _scan_case(case: Path) -> CaseReport:
 
 def _rule_ids(rules_dir: Path) -> set[str]:
     ids = set()
-    paths = sorted(rules_dir.glob("*.yaml")) if rules_dir.is_dir() and (rules_dir / "rust").is_dir() is False else []
-    if not paths and rules_dir.is_dir():
-        paths = sorted(path for language_dir in rules_dir.iterdir() if language_dir.is_dir() for path in language_dir.glob("*.yaml"))
-    for path in paths:
-        data = yaml.safe_load(path.read_text(encoding="utf-8"))
-        for rule in data.get("rules", []):
-            ids.add(rule["id"])
+    language_dirs = [path for path in sorted(rules_dir.iterdir()) if path.is_dir()] if rules_dir.is_dir() else []
+    rule_dirs = language_dirs or [rules_dir]
+    for rule_dir in rule_dirs:
+        for path in sorted(rule_dir.glob("*.yaml")):
+            data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            for rule in data.get("rules", []):
+                ids.add(rule["id"])
     return ids
 
 

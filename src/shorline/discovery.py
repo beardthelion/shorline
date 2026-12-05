@@ -4,7 +4,7 @@ import os
 from pathlib import Path
 
 
-def discover_named_files(scan_root: Path, names: set[str], ignored: set[str] | None = None) -> list[Path]:
+def discover_named_files(scan_root: Path, names: set[str], ignored: set[str] | None = None, description: str = "files") -> list[Path]:
     root = scan_root.resolve()
     ignored = ignored or {".git", "target", "node_modules", ".venv", "venv", "__pycache__"}
     found: list[Path] = []
@@ -25,5 +25,5 @@ def discover_named_files(scan_root: Path, names: set[str], ignored: set[str] | N
             if not candidate.is_symlink() and candidate.resolve().is_relative_to(root):
                 found.append(candidate)
     if errors:
-        raise ValueError("cannot discover files under {}: {}".format(root, "; ".join(str(error) for error in errors)))
+        raise ValueError("cannot discover {} under {}: {}".format(description, root, "; ".join(str(error) for error in errors)))
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())

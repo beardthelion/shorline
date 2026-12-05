@@ -1,11 +1,17 @@
 from __future__ import annotations
 
 import json
+from urllib.parse import quote
 from collections import defaultdict
 
 from shorline.models import Finding, InventoryItem, ScanResult
 
 PURL_TYPE = {"rust": "cargo", "go": "golang", "npm": "npm", "pypi": "pypi"}
+
+
+def package_purl(ecosystem: str, name: str, version: str | None) -> str:
+    safe = "/" if ecosystem in {"go", "npm"} else ""
+    return f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{quote(name, safe=safe)}@{version or 'unknown'}"
 
 PRIMITIVE_BY_FUNCTION = {
     "key-establishment": "key-agree",
@@ -134,7 +140,7 @@ def _crypto_component(
         "evidence": {"occurrences": _occurrences(item)},
     }
     if crate and not is_protocol:
-        component["purl"] = f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{crate}@{version or 'unknown'}"
+        component["purl"] = package_purl(ecosystem, crate, version)
     properties = _properties(finding)
     if finding is not None:
         properties.append({"name": "shorline:finding_id", "value": finding.id})
@@ -168,7 +174,7 @@ def render_cbom(result: ScanResult) -> str:
                 "name": crate,
                 **({"version": version} if version else {}),
                 "evidence": {"occurrences": _occurrences(library_item)},
-                "purl": f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{crate}@{version or 'unknown'}",
+                "purl": package_purl(ecosystem, crate, version),
             }
         )
 

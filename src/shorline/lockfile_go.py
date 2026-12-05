@@ -15,6 +15,7 @@ from shorline.versions import parse_version
 class GoModule:
     path: Path
     go_version: str | None
+    go_line: int
     requires: dict[str, tuple[str, int]]
 
 
@@ -27,12 +28,14 @@ def parse_go_mod(path: Path) -> GoModule:
     except (OSError, UnicodeDecodeError) as exc:
         raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
     go_version = None
+    go_line = 1
     requires: dict[str, tuple[str, int]] = {}
     in_require = False
     for number, line in enumerate(lines, 1):
         stripped = line.strip()
         if stripped.startswith("go "):
             go_version = stripped.split()[1]
+            go_line = number
         elif stripped == "require (":
             in_require = True
         elif in_require and stripped == ")":
@@ -45,7 +48,7 @@ def parse_go_mod(path: Path) -> GoModule:
             match = _REQUIRE.match(stripped)
             if match:
                 requires[match.group(1)] = (match.group(2), number)
-    return GoModule(path=path, go_version=go_version, requires=requires)
+    return GoModule(path=path, go_version=go_version, go_line=go_line, requires=requires)
 
 
 def parse_go_sum(path: Path) -> dict[str, tuple[str, int]]:
@@ -64,15 +67,14 @@ def parse_go_sum(path: Path) -> dict[str, tuple[str, int]]:
 
 
 def _go_tls_used(root: Path) -> bool:
-    for directory in [root]:
-        for path in sorted(directory.rglob("*.go")):
-            if any(part in {".git", "vendor"} for part in path.parts) or path.is_symlink():
-                continue
-            try:
-                if '"crypto/tls"' in path.read_text(encoding="utf-8"):
-                    return True
-            except (OSError, UnicodeDecodeError):
-                continue
+    for path in sorted(root.rglob("*.go")):
+        if any(part in {".git", "vendor"} for part in path.parts) or path.is_symlink():
+            continue
+        try:
+            if '"crypto/tls"' in path.read_text(encoding="utf-8"):
+                return True
+        except (OSError, UnicodeDecodeError):
+            continue
     return False
 
 
@@ -90,10 +92,12 @@ def scan_go_lockfiles(scan_root: Path, catalog: Catalog) -> tuple[list[Dependenc
         if path.name == "go.sum":
             module_requires = parse_go_sum(path)
             go_version = None
+            go_line = 1
         else:
             module = parse_go_mod(path)
             module_requires = module.requires
             go_version = module.go_version
+            go_line = module.go_line
         relative = path.relative_to(root).as_posix()
         for name, (version, line) in sorted(module_requires.items()):
             module_key = str(Path(relative).parent)
@@ -122,7 +126,7 @@ def scan_go_lockfiles(scan_root: Path, catalog: Catalog) -> tuple[list[Dependenc
                     agility=[] if hybrid else ["A7"],
                     algorithm="x25519mlkem768" if hybrid else "x25519",
                     manifest_path=relative,
-                    line=1,
+                    line=go_line,
                     scope="normal",
                     confidence="medium" if not hybrid else "high",
                 ))
