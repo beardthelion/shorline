@@ -5,6 +5,7 @@ from importlib.resources import files
 from pathlib import Path
 
 from shorline import TAXONOMY_VERSION, __version__
+from shorline.artifacts import ArtifactScanError, scan_artifacts
 from shorline.catalog import Catalog, CatalogValidationError, load_catalog
 from shorline.classifier import attach_dependency_evidence, deduplicate_findings, finding_from_match, suppress_bounded_signature_overlap
 from shorline.ids import stable_finding_id
@@ -168,7 +169,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         rules_root = repository_root() / "rules"
         rule_dirs = [path for path in sorted(rules_root.iterdir()) if path.is_dir()]
         semgrep_matches = run_semgrep(scan_root.resolve(), rule_dirs)
-    except (LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
+    except (ArtifactScanError, LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
 
     semgrep_matches = [
@@ -216,6 +217,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
             )
         )
 
+    artifact_findings, artifact_inventory = scan_artifacts(scan_root.resolve(), registry)
     for finding in semgrep_findings:
         inventory.append(
             InventoryItem(
@@ -225,6 +227,8 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
                 ecosystem=finding.ecosystem,
             )
         )
+    inventory.extend(artifact_inventory)
+    findings.extend(artifact_findings)
     findings.extend(semgrep_findings)
     findings = suppress_bounded_signature_overlap(deduplicate_findings(findings))
 

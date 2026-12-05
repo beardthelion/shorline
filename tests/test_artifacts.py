@@ -1,0 +1,169 @@
+import base64
+import json
+
+from shorline.artifacts import scan_artifacts
+from shorline.emitters.cbom import render_cbom
+from shorline.emitters.human import render_human
+from shorline.emitters.sarif import render_sarif
+from shorline.scanner import load_scan_data, scan_target
+
+
+def registry():
+    return load_scan_data()[0]
+
+
+def der_len(length):
+    if length < 128:
+        return bytes([length])
+    raw = length.to_bytes((length.bit_length() + 7) // 8, "big")
+    return bytes([0x80 | len(raw)]) + raw
+
+
+def tlv(tag, value):
+    return bytes([tag]) + der_len(len(value)) + value
+
+
+def seq(*parts):
+    return tlv(0x30, b"".join(parts))
+
+
+def oid_hex(hex_text):
+    return tlv(0x06, bytes.fromhex(hex_text))
+
+
+def integer(value):
+    return tlv(0x02, value)
+
+
+def bit_string(value):
+    return tlv(0x03, b"\x00" + value)
+
+
+def octet_string(value):
+    return tlv(0x04, value)
+
+
+def null():
+    return b"\x05\x00"
+
+
+def pem(label, der):
+    encoded = base64.b64encode(der).decode()
+    lines = [f"-----BEGIN {label}-----"]
+    lines.extend(encoded[index:index + 64] for index in range(0, len(encoded), 64))
+    lines.append(f"-----END {label}-----")
+    return "\n".join(lines) + "\n"
+
+
+def rsa_public_key(modulus):
+    return seq(integer(modulus), integer((65537).to_bytes(3, "big")))
+
+
+def spki(algorithm_oid, parameters, public_key):
+    algorithm = seq(oid_hex(algorithm_oid), *(() if parameters is None else (parameters,)))
+    return seq(algorithm, bit_string(public_key))
+
+
+def certificate(spki_der, signature_oid):
+    tbs = seq(integer(b"\x01"), spki_der)
+    signature_algorithm = seq(oid_hex(signature_oid), null())
+    return seq(tbs, signature_algorithm, bit_string(b"signature"))
+
+
+RSA_ENCRYPTION = "2a864886f70d010101"
+SHA256_WITH_RSA = "2a864886f70d01010b"
+EC_PUBLIC_KEY = "2a8648ce3d0201"
+SECP256R1 = "2a8648ce3d030107"
+ECDSA_WITH_SHA256 = "2a8648ce3d040302"
+ED25519 = "2b6570"
+
+
+def rsa_certificate_der():
+    modulus = b"\x00" + b"\x80" + b"\x01" * 255
+    key = spki(RSA_ENCRYPTION, null(), rsa_public_key(modulus))
+    return certificate(key, SHA256_WITH_RSA)
+
+
+def ssh_string(value):
+    return len(value).to_bytes(4, "big") + value
+
+
+def test_rsa_pem_certificate_is_classified_without_secret_material(tmp_path):
+    (tmp_path / "server.crt").write_text(pem("CERTIFICATE", rsa_certificate_der()))
+
+    findings, inventory = scan_artifacts(tmp_path, registry())
+
+    finding = next(item for item in findings if item.class_name == "Q6")
+    assert finding.algorithm == "rsa-sign"
+    assert finding.evidence[0].source == "D5"
+    assert "RSA-2048" in finding.evidence[0].note
+    assert not finding.locations[0].snippet
+    assert any(item.algorithm == "rsa-sign" for item in inventory)
+
+
+def test_ecdsa_p256_public_key_is_an_identity_key(tmp_path):
+    key = spki(EC_PUBLIC_KEY, oid_hex(SECP256R1), b"\x04" + b"\x01" * 64)
+    (tmp_path / "identity.pem").write_text(pem("PUBLIC KEY", key))
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    finding = next(item for item in findings if item.algorithm == "ecdsa-p256")
+    assert finding.class_name == "Q5"
+    assert finding.locations[0].path == "identity.pem"
+    assert finding.locations[0].line == 1
+
+
+def test_der_certificate_is_parsed_without_external_tools(tmp_path):
+    key = spki(EC_PUBLIC_KEY, oid_hex(SECP256R1), b"\x04" + b"\x02" * 64)
+    (tmp_path / "device.der").write_bytes(certificate(key, ECDSA_WITH_SHA256))
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    finding = next(item for item in findings if item.class_name == "Q6")
+    assert finding.algorithm == "ecdsa-p256"
+    assert finding.locations[0].path == "device.der"
+
+
+def test_openssh_public_keys_report_algorithm_and_rsa_size(tmp_path):
+    ed_blob = ssh_string(b"ssh-ed25519") + ssh_string(b"\x01" * 32)
+    rsa_modulus = b"\x80" + b"\x01" * 255
+    rsa_blob = ssh_string(b"ssh-rsa") + ssh_string((65537).to_bytes(3, "big")) + ssh_string(rsa_modulus)
+    (tmp_path / "authorized_keys").write_text(
+        "ssh-ed25519 " + base64.b64encode(ed_blob).decode() + " user@example\n"
+        "ssh-rsa " + base64.b64encode(rsa_blob).decode() + " legacy\n"
+    )
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    by_algorithm = {item.algorithm: item for item in findings}
+
+    assert by_algorithm["ed25519"].class_name == "Q5"
+    assert by_algorithm["rsa-sign"].class_name == "Q5"
+    assert "RSA-2048" in by_algorithm["rsa-sign"].evidence[0].note
+
+
+def test_openssh_private_key_header_reports_algorithm_without_key_material(tmp_path):
+    public_blob = ssh_string(b"ssh-ed25519") + ssh_string(b"\x01" * 32)
+    private = b"openssh-key-v1\x00" + ssh_string(b"none") + ssh_string(b"none") + ssh_string(b"") + (1).to_bytes(4, "big") + ssh_string(public_blob)
+    body = base64.b64encode(private).decode()
+    text = "-----BEGIN OPENSSH PRIVATE KEY-----\n" + body + "\n-----END OPENSSH PRIVATE KEY-----\n"
+    (tmp_path / "id_ed25519").write_text(text)
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    assert any(item.algorithm == "ed25519" for item in findings)
+    assert body not in json.dumps([item.to_dict() for item in findings])
+
+
+def test_private_key_material_never_appears_in_any_output(tmp_path, capsys):
+    secret = b"private-key-material-that-must-not-leak"
+    private_info = seq(integer(b"\x00"), seq(oid_hex(ED25519)), octet_string(secret))
+    encoded = base64.b64encode(private_info).decode()
+    (tmp_path / "id.key").write_text("-----BEGIN PRIVATE KEY-----\n" + encoded + "\n-----END PRIVATE KEY-----\n")
+
+    result = scan_target(tmp_path)
+    outputs = [json.dumps(result.to_dict()), render_human(result), render_cbom(result), render_sarif(result)]
+
+    assert any(item.algorithm == "ed25519" for item in result.inventory)
+    for output in outputs:
+        assert encoded not in output
+        assert secret.decode() not in output
