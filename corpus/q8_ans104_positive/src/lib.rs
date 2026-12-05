@@ -1,0 +1,1 @@
+pub const SIGNATURE_TYPE_ED25519: u8 = 2;

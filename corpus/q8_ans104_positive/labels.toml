@@ -1,0 +1,5 @@
+[[expect]]
+rule_id = "shl.rust.q8.ans104_ed25519_sigtype"
+class = "Q8"
+algorithm = "ed25519"
+path = "src/lib.rs"

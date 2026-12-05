@@ -23,6 +23,22 @@ rules:
           let $BOX = crypto_box::XSalsa20Poly1305Box::new(...);
           ...
           $BOX.seal(...);
+      - pattern: |
+          let $BOX = ChaChaBox::new(...);
+          ...
+          $BOX.encrypt(...);
+      - pattern: |
+          let $BOX = crypto_box::ChaChaBox::new(...);
+          ...
+          $BOX.encrypt(...);
+      - pattern: |
+          let $BOX = ChaChaBox::new(...);
+          ...
+          $BOX.decrypt(...);
+      - pattern: |
+          let $BOX = crypto_box::ChaChaBox::new(...);
+          ...
+          $BOX.decrypt(...);
 
   - id: shl.rust.q2.hpke_classical_seal
     languages: [rust]

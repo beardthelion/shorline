@@ -28,3 +28,15 @@ rules:
     pattern-either:
       - pattern: md5::Md5::new()
       - pattern: Md5::new()
+
+  - id: shl.rust.q1.git_object_format_sha1
+    languages: [rust]
+    severity: WARNING
+    message: repository object format is SHA-1
+    metadata:
+      shl_class: Q1
+      shl_algorithm: sha1
+      shl_function: hash
+      shl_confidence: high
+      shl_note: Git object identifiers use SHA-1, a classically weak collision hash
+    pattern: '"--object-format=sha1"'

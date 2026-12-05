@@ -1,3 +1,3 @@
-pub fn certify(key: &MlDsaSigningKey, payload: &[u8]) {
-    let signature = key.sign(payload);
+pub fn certify(signer: &MlDsaSigningKey, payload: &[u8]) {
+    let signature = signer.sign(payload);
 }

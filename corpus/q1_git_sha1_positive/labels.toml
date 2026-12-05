@@ -1,0 +1,5 @@
+[[expect]]
+rule_id = "shl.rust.q1.git_object_format_sha1"
+class = "Q1"
+algorithm = "sha1"
+path = "src/lib.rs"

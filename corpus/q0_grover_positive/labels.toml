@@ -1,0 +1,29 @@
+[[expect]]
+rule_id = "shl.rust.q0.sha256_constructor"
+class = "Q0"
+algorithm = "sha256"
+path = "src/lib.rs"
+
+[[expect]]
+rule_id = "shl.rust.q0.sha384_constructor"
+class = "Q0"
+algorithm = "sha384"
+path = "src/lib.rs"
+
+[[expect]]
+rule_id = "shl.rust.q0.xchacha20poly1305_constructor"
+class = "Q0"
+algorithm = "xchacha20poly1305"
+path = "src/lib.rs"
+
+[[expect]]
+rule_id = "shl.rust.q0.hmac_sha256_use"
+class = "Q0"
+algorithm = "hmac-sha256"
+path = "src/lib.rs"
+
+[[expect]]
+rule_id = "shl.rust.q0.hkdf_sha256_use"
+class = "Q0"
+algorithm = "hkdf-sha256"
+path = "src/lib.rs"

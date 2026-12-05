@@ -5,3 +5,12 @@ rule_id = "shl.rust.q1.sha1_constructor"
 
 [[forbid]]
 rule_id = "shl.rust.q1.md5_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q1.git_object_format_sha1"
+
+[[expect]]
+rule_id = "shl.rust.q0.sha256_constructor"
+class = "Q0"
+algorithm = "sha256"
+path = "src/lib.rs"

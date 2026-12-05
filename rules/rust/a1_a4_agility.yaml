@@ -10,7 +10,7 @@ rules:
       shl_agility: A1
       shl_confidence: medium
       shl_note: hardcoded algorithm tag assumes one signature algorithm
-    pattern-regex: '(?i)alg\s*[=:]\s*"(ed25519|eddsa|es256|es384|rs256|rs512)"'
+    pattern-regex: '(?im)^\s*(?!/)\S[^\n]*alg\s*[=:]\s*"(ed25519|eddsa|es256|es384|rs256|rs512)"'
 
   - id: shl.rust.a2.fixed_signature_or_key_length
     languages: [rust]
@@ -63,15 +63,17 @@ rules:
       shl_agility: A3
       shl_confidence: medium
       shl_note: identifier length cap is below the smallest post-quantum public key encoding
-    patterns:
-      - pattern-either:
-          - pattern: $VALUE.len() == 64
-          - pattern: $VALUE.len() != 64
-          - pattern: $VALUE.len() <= 64
-          - pattern: $VALUE.len() >= 64
-      - metavariable-regex:
-          metavariable: $VALUE
-          regex: (?i).*(did|identifier|account|id).*
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $VALUE.len() == 64
+              - pattern: $VALUE.len() != 64
+              - pattern: $VALUE.len() <= 64
+              - pattern: $VALUE.len() >= 64
+          - metavariable-regex:
+              metavariable: $VALUE
+              regex: (?i).*(did|identifier|account|key_id|method_id).*
+      - pattern-regex: 'const\s+\w*(DID|IDENTIFIER|KEY_ID|METHOD_ID)\w*LEN\w*\s*:\s*usize\s*=\s*(4[08]|64)\s*;'
 
   - id: shl.rust.a4.missing_or_unread_algorithm_tag
     languages: [rust]

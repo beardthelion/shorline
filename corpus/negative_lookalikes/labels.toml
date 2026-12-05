@@ -41,9 +41,6 @@ rule_id = "shl.rust.q3.aws_lc_provider_without_pq_preference"
 rule_id = "shl.rust.q5.did_key_ed25519_prefix"
 
 [[forbid]]
-rule_id = "shl.rust.q5.did_key_identifier"
-
-[[forbid]]
 rule_id = "shl.rust.q6.ed25519_sign_longlived"
 
 [[forbid]]
@@ -54,3 +51,24 @@ rule_id = "shl.rust.q7.ed25519_bounded_verify"
 
 [[forbid]]
 rule_id = "shl.rust.q8.external_secp256k1_sign"
+
+[[forbid]]
+rule_id = "shl.rust.q1.git_object_format_sha1"
+
+[[forbid]]
+rule_id = "shl.rust.q8.ans104_ed25519_sigtype"
+
+[[forbid]]
+rule_id = "shl.rust.q0.sha256_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q0.sha384_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q0.xchacha20poly1305_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q0.hmac_sha256_use"
+
+[[forbid]]
+rule_id = "shl.rust.q0.hkdf_sha256_use"

@@ -4,9 +4,3 @@ class = "Q5"
 algorithm = "ed25519"
 path = "src/lib.rs"
 agility = ["A1"]
-
-[[expect]]
-rule_id = "shl.rust.q5.did_key_identifier"
-class = "Q5"
-algorithm = "ed25519"
-path = "src/lib.rs"
