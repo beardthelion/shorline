@@ -52,6 +52,7 @@ class Observation:
     label: str
     artifact: str
     confidence: str = "high"
+    agility: tuple[str, ...] = ()
 
 
 OID_RSA_ENCRYPTION = "1.2.840.113549.1.1.1"
@@ -90,6 +91,25 @@ SSH_ALGORITHMS = {
     "sk-ssh-ed25519@openssh.com": ("ed25519", "Ed25519", "signature"),
     "sk-ecdsa-sha2-nistp256@openssh.com": ("ecdsa-p256", "ECDSA-P256", "signature"),
 }
+
+
+TLS_GROUPS = {
+    "x25519": ("x25519", "key-establishment", "X25519"),
+    "prime256v1": ("ecdh-p256", "key-establishment", "ECDH-P256"),
+    "secp256r1": ("ecdh-p256", "key-establishment", "ECDH-P256"),
+    "p-256": ("ecdh-p256", "key-establishment", "ECDH-P256"),
+    "secp384r1": ("ecdh-p384", "key-establishment", "ECDH-P384"),
+    "p-384": ("ecdh-p384", "key-establishment", "ECDH-P384"),
+    "secp521r1": ("ecdh-p521", "key-establishment", "ECDH-P521"),
+    "p-521": ("ecdh-p521", "key-establishment", "ECDH-P521"),
+}
+
+TLS_GROUP_DIRECTIVES = (
+    re.compile(r"ssl_ecdh_curve\s+([^;#]+)", re.IGNORECASE),
+    re.compile(r"(?:^|\s)(?:groups|curves)\s*=\s*([^;#]+)", re.IGNORECASE),
+    re.compile(r"ssl-default-(?:bind|server)-curves\s+([^;#]+)", re.IGNORECASE),
+    re.compile(r"ecdh_curves\s*:\s*\[?([^\]#]+)", re.IGNORECASE),
+)
 
 
 def _read_length(data: bytes, offset: int) -> tuple[int, int]:
@@ -518,9 +538,93 @@ def _artifact_files(root: Path) -> list[Path]:
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())
 
 
+def _tls_group_values(line: str) -> list[str]:
+    for pattern in TLS_GROUP_DIRECTIVES:
+        match = pattern.search(line)
+        if match:
+            raw = match.group(1)
+            return [part.strip().strip("'\"[],;") for part in re.split(r"[:,\s]+", raw) if part.strip().strip("'\"[],;")]
+    return []
+
+
+def _tls_config_observations(text: str, path: str) -> list[Observation]:
+    observations = []
+    for number, original_line in enumerate(text.splitlines(), 1):
+        line = original_line.split("#", 1)[0].strip()
+        if not line:
+            continue
+        groups = _tls_group_values(line)
+        if groups:
+            normalized = [group.lower().replace("_", "-") for group in groups]
+            hybrid = any("mlkem" in group for group in normalized)
+            if hybrid:
+                observations.append(Observation(
+                    algorithm="x25519mlkem768",
+                    function="key-establishment",
+                    class_name="Q4",
+                    path=path,
+                    line=number,
+                    label="X25519MLKEM768",
+                    artifact="tls-config",
+                ))
+            else:
+                seen = set()
+                for group in normalized:
+                    if group not in TLS_GROUPS or group in seen:
+                        continue
+                    seen.add(group)
+                    algorithm, function, label = TLS_GROUPS[group]
+                    observations.append(Observation(
+                        algorithm=algorithm,
+                        function=function,
+                        class_name="Q3",
+                        path=path,
+                        line=number,
+                        label=label,
+                        artifact="tls-config",
+                        agility=("A7",),
+                    ))
+        upper = line.upper()
+        if re.search(r"(?:SSL_PROTOCOLS|SSL-DEFAULT-(?:BIND|SERVER)-OPTIONS|SSLVERSION|MIN_VERSION)", upper) and re.search(r"TLSV1(?:\.0|\.1)?(?!\d|\.)", upper):
+            observations.append(Observation(
+                algorithm="unresolved-crypto",
+                function="other",
+                class_name="Q1",
+                path=path,
+                line=number,
+                label="TLS 1.0/1.1",
+                artifact="tls-config",
+            ))
+        if re.search(r"(?:SSL_CIPHERS|CIPHERSTRING|CIPHERS\b|SSL-DEFAULT-(?:BIND|SERVER)-CIPHERS)", upper):
+            cipher_observations = []
+            if "3DES" in upper or "DES-CBC3" in upper:
+                cipher_observations.append(("3des", "block-cipher", "3DES"))
+            if "RC4" in upper:
+                cipher_observations.append(("rc4", "stream-cipher", "RC4"))
+            if re.search(r"(?<![A-Z0-9])SHA(?![A-Z0-9])", upper):
+                cipher_observations.append(("sha1", "hash", "SHA-1"))
+            for algorithm, function, label in cipher_observations:
+                observations.append(Observation(
+                    algorithm=algorithm,
+                    function=function,
+                    class_name="Q1",
+                    path=path,
+                    line=number,
+                    label=label,
+                    artifact="tls-config",
+                ))
+    return observations
+
+
 def _finding(observation: Observation, registry: Registry) -> Finding:
     artifact_text = observation.artifact.replace("-", " ")
-    if observation.class_name == "Q1":
+    if observation.artifact == "tls-config" and observation.class_name == "Q3":
+        note = f"{observation.label} is pinned as a classical-only TLS key exchange group"
+    elif observation.artifact == "tls-config" and observation.class_name == "Q4":
+        note = f"{observation.label} enables a hybrid post-quantum TLS key exchange group"
+    elif observation.artifact == "tls-config" and observation.class_name == "Q1":
+        note = f"{observation.label} in TLS configuration is classically weak"
+    elif observation.class_name == "Q1":
         note = f"{observation.label} signature digest in a {artifact_text} is classically weak"
     elif observation.class_name == "Q0":
         note = f"{observation.label} in a {artifact_text} is post-quantum inventory"
@@ -544,7 +648,7 @@ def _finding(observation: Observation, registry: Registry) -> Finding:
         id=stable_finding_id(rule_id, observation.path, observation.algorithm),
         rule_id=rule_id,
         class_name=observation.class_name,
-        agility=[],
+        agility=list(observation.agility),
         exposure=DEFAULT_EXPOSURE.get(observation.class_name, "undetermined"),
         severity=DEFAULT_SEVERITY.get(observation.class_name, "low"),
         confidence=observation.confidence,
@@ -569,7 +673,13 @@ def scan_artifacts(scan_root: Path, registry: Registry) -> tuple[list[Finding], 
         except OSError as exc:
             raise ArtifactScanError(f"cannot read artifact file {path}: {exc}") from exc
         observations.extend(_parse_key_file(data, relative))
-        if path.suffix.lower() == ".pub" or path.name.lower() in {"authorized_keys", "known_hosts"}:
+        suffix = path.suffix.lower()
+        if suffix in CONFIG_EXTENSIONS or path.name.lower() in CONFIG_FILENAMES:
+            try:
+                observations.extend(_tls_config_observations(data.decode("utf-8"), relative))
+            except UnicodeDecodeError:
+                pass
+        if suffix == ".pub" or path.name.lower() in {"authorized_keys", "known_hosts"}:
             try:
                 observations.extend(_openssh_public_observations(data.decode("utf-8"), relative))
             except UnicodeDecodeError:

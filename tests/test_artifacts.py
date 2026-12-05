@@ -167,3 +167,46 @@ def test_private_key_material_never_appears_in_any_output(tmp_path, capsys):
     for output in outputs:
         assert encoded not in output
         assert secret.decode() not in output
+
+
+def test_classical_only_tls_config_is_q3_with_a7(tmp_path):
+    (tmp_path / "nginx.conf").write_text("""
+server {
+    ssl_ecdh_curve X25519:prime256v1;
+}
+""")
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    q3 = [item for item in findings if item.class_name == "Q3"]
+
+    assert {item.algorithm for item in q3} == {"x25519", "ecdh-p256"}
+    assert all("A7" in item.agility for item in q3)
+    assert all(item.evidence[0].source == "D5" for item in q3)
+
+
+def test_hybrid_tls_config_is_q4(tmp_path):
+    (tmp_path / "openssl.cnf").write_text("""
+[system_default_sect]
+Groups = X25519MLKEM768:X25519
+""")
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    q4 = next(item for item in findings if item.class_name == "Q4")
+    assert q4.algorithm == "x25519mlkem768"
+    assert q4.severity == "info"
+    assert not any(item.class_name == "Q3" for item in findings)
+
+
+def test_legacy_tls_versions_and_ciphers_are_q1(tmp_path):
+    (tmp_path / "haproxy.cfg").write_text("""
+global
+    ssl-default-bind-options ssl-min-ver TLSv1.0
+    ssl-default-bind-ciphers ECDHE-RSA-3DES-EDE-CBC-SHA:RC4-SHA
+""")
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    q1 = [item for item in findings if item.class_name == "Q1"]
+
+    assert {item.algorithm for item in q1} >= {"3des", "rc4", "unresolved-crypto"}
+    assert all(item.severity == "low" for item in q1)
