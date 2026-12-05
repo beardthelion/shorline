@@ -178,3 +178,66 @@ def test_discover_manifests_recurses_without_leaving_root(tmp_path):
     assert tmp_path / "Cargo.toml" in found
     assert tmp_path / "member" / "Cargo.toml" in found
     assert outside / "Cargo.toml" not in found
+
+
+def test_sqlx_runtime_tokio_rustls_expands_to_ring_provider(tmp_path):
+    write_manifest(
+        tmp_path / "Cargo.toml",
+        '''
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+sqlx = { version = "0.8", features = ["postgres", "runtime-tokio-rustls"] }
+''',
+    )
+
+    evidence = scan_manifests(tmp_path)
+
+    assert len(evidence) == 1
+    assert evidence[0].provider == "ring"
+    assert evidence[0].class_name == "Q3"
+    assert evidence[0].agility == ["A7"]
+
+
+def test_libp2p_quic_is_hybrid_by_construction(tmp_path):
+    write_manifest(
+        tmp_path / "Cargo.toml",
+        '''
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+libp2p-quic = { version = "0.14", features = ["tokio"] }
+''',
+    )
+
+    evidence = scan_manifests(tmp_path)
+
+    assert len(evidence) == 1
+    assert evidence[0].class_name == "Q4"
+    assert evidence[0].provider == "aws-lc-rs"
+    assert evidence[0].algorithm == "x25519mlkem768"
+
+
+def test_libp2p_tls_is_hybrid_by_construction(tmp_path):
+    write_manifest(
+        tmp_path / "Cargo.toml",
+        '''
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+libp2p-tls = "0.7"
+''',
+    )
+
+    evidence = scan_manifests(tmp_path)
+
+    assert len(evidence) == 1
+    assert evidence[0].class_name == "Q4"
+    assert evidence[0].provider == "aws-lc-rs"
+    assert evidence[0].algorithm == "x25519mlkem768"

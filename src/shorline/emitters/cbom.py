@@ -77,19 +77,28 @@ def render_cbom(result: ScanResult) -> str:
         findings_by_key[(finding.algorithm, inventory.crate if inventory else None)].append(finding)
 
     components: list[dict[str, object]] = []
-    library_refs: dict[tuple[str, str | None], str] = {}
-    for item in sorted(result.inventory, key=lambda value: (value.crate or "", value.version or "")):
-        if item.crate is None:
-            continue
-        bom_ref = f"library:{item.crate}:{item.version or 'unknown'}"
-        library_refs[(item.crate, item.version)] = bom_ref
+    grouped_libraries: dict[tuple[str, str | None], list[InventoryItem]] = defaultdict(list)
+    for item in result.inventory:
+        if item.crate is not None:
+            grouped_libraries[(item.crate, item.version)].append(item)
+    for (crate, version), items in sorted(grouped_libraries.items(), key=lambda item: (item[0][0], item[0][1] or "")):
+        bom_ref = f"library:{crate}:{version or 'unknown'}"
+        locations = []
+        seen_locations = set()
+        for item in items:
+            for location in item.locations:
+                key = (location.path, location.line, location.end_line)
+                if key not in seen_locations:
+                    locations.append(location)
+                    seen_locations.add(key)
+        library_item = InventoryItem(algorithm="", function="", locations=locations, crate=crate, version=version)
         components.append(
             {
                 "type": "library",
                 "bom-ref": bom_ref,
-                "name": item.crate,
-                **({"version": item.version} if item.version else {}),
-                "evidence": {"occurrences": _occurrences(item)},
+                "name": crate,
+                **({"version": version} if version else {}),
+                "evidence": {"occurrences": _occurrences(library_item)},
             }
         )
 
@@ -97,7 +106,7 @@ def render_cbom(result: ScanResult) -> str:
     for item in result.inventory:
         grouped_inventory[(item.algorithm, item.crate, item.version)].append(item)
 
-    for (algorithm, crate, version), items in sorted(grouped_inventory.items()):
+    for (algorithm, crate, version), items in sorted(grouped_inventory.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2] or "")):
         locations = [location for item in items for location in item.locations]
         related_findings = findings_by_key.get((algorithm, crate), [])
         primary = related_findings[0] if related_findings else None

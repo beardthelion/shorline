@@ -126,3 +126,13 @@ refs = ["https://example.com/override"]
 
     assert catalog.entries["rustls"].hybrid_capable is True
     assert catalog.entries["rustls"].audit_status == "audited"
+
+
+def test_every_catalog_entry_has_a_lockfile_fixture():
+    from shorline.lockfile import parse_lockfile
+
+    catalog = load_catalog(ROOT / "data" / "catalog.toml")
+    lockfile = parse_lockfile(ROOT / "tests" / "fixtures" / "catalog_lock" / "Cargo.lock")
+    locked_names = {package.name for package in lockfile.packages.values()}
+
+    assert set(catalog.entries) <= locked_names

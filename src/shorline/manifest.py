@@ -221,11 +221,17 @@ def classify_provider(dependency: ManifestDependency, metadata: CargoMetadata | 
 
     if crate == "sqlx":
         normalized = {feature.replace("_", "-") for feature in features}
-        if any(feature.startswith("tls-rustls-ring") or feature == "tls-rustls" for feature in normalized):
-            return ("ring", "Q3", "x25519", ["A7"], "medium")
         if any(feature.startswith("tls-rustls-aws-lc-rs") for feature in normalized):
             return ("aws-lc-rs", "Q3", "x25519", ["A7"], "low")
+        if any(
+            feature.startswith("tls-rustls-ring") or feature == "tls-rustls" or feature in {"runtime-tokio-rustls", "runtime-async-std-rustls"}
+            for feature in normalized
+        ):
+            return ("ring", "Q3", "x25519", ["A7"], "medium")
         return None
+
+    if crate in {"libp2p-tls", "libp2p-quic"}:
+        return ("aws-lc-rs", "Q4", "x25519mlkem768", [], "medium")
 
     return None
 

@@ -138,3 +138,25 @@ def test_invalid_policy_exposure_fails_closed(tmp_path):
 
     with pytest.raises(PolicyError):
         apply_policy(result_with(q2_finding()), policy_path=policy, baseline_path=None, as_of=None)
+
+
+def test_declared_q6_lifetime_raises_low_confidence_to_medium(tmp_path):
+    policy = tmp_path / "shorline.toml"
+    policy.write_text(
+        '''
+[[surfaces]]
+name = "receipts"
+paths = ["src/cert.rs"]
+signature_lifetime_years = 10
+''',
+        encoding="utf-8",
+    )
+    finding = q2_finding(path="src/cert.rs")
+    finding.class_name = "Q6"
+    finding.severity = "medium"
+    finding.confidence = "low"
+    result = result_with(finding)
+
+    apply_policy(result, policy, None, None)
+
+    assert finding.confidence == "medium"

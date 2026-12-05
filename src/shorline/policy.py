@@ -208,6 +208,9 @@ def apply_policy(result: ScanResult, policy_path: Path | None, baseline_path: Pa
         else:
             finding.context = "declared"
             _apply_surface_severity(finding, surface, policy.horizon_years)
+            lifetime = surface.signature_lifetime_years if surface.signature_lifetime_years is not None else surface.data_lifetime_years
+            if finding.class_name == "Q6" and lifetime is not None and finding.confidence == "low":
+                finding.confidence = "medium"
 
         if policy.min_symmetric_bits > 128 and finding.class_name == "Q0" and finding.algorithm.startswith("aes-128"):
             finding.severity = "low"

@@ -1,0 +1,169 @@
+version = 3
+
+[[package]]
+name = "ring"
+version = "0.17.14"
+
+[[package]]
+name = "aws-lc-rs"
+version = "1.19.0"
+
+[[package]]
+name = "aws-lc-sys"
+version = "0.47.0"
+
+[[package]]
+name = "rustls"
+version = "0.23.48"
+
+[[package]]
+name = "tokio-rustls"
+version = "0.26.6"
+
+[[package]]
+name = "hyper-rustls"
+version = "0.27.10"
+
+[[package]]
+name = "reqwest"
+version = "0.13.5"
+
+[[package]]
+name = "native-tls"
+version = "0.2.18"
+
+[[package]]
+name = "openssl"
+version = "0.10.82"
+
+[[package]]
+name = "boring"
+version = "5.6.1"
+
+[[package]]
+name = "ed25519-dalek"
+version = "3.0.0"
+
+[[package]]
+name = "curve25519-dalek"
+version = "5.1.0"
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+
+[[package]]
+name = "k256"
+version = "0.14.0"
+
+[[package]]
+name = "p256"
+version = "0.14.0"
+
+[[package]]
+name = "p384"
+version = "0.14.0"
+
+[[package]]
+name = "ecdsa"
+version = "0.17.0"
+
+[[package]]
+name = "rsa"
+version = "0.10.0"
+
+[[package]]
+name = "secp256k1"
+version = "0.29.100"
+
+[[package]]
+name = "libp2p-tls"
+version = "0.7.0"
+
+[[package]]
+name = "libp2p-quic"
+version = "0.14.0"
+
+[[package]]
+name = "libp2p-noise"
+version = "0.47.0"
+
+[[package]]
+name = "libp2p-identity"
+version = "0.3.1"
+
+[[package]]
+name = "quinn"
+version = "0.11.12"
+
+[[package]]
+name = "jsonwebtoken"
+version = "12.0.0"
+
+[[package]]
+name = "ssh-key"
+version = "0.7.0"
+
+[[package]]
+name = "russh"
+version = "0.66.0"
+
+[[package]]
+name = "crypto_box"
+version = "0.1.0"
+
+[[package]]
+name = "hpke"
+version = "0.15.2"
+
+[[package]]
+name = "snow"
+version = "0.10.3"
+
+[[package]]
+name = "sha1"
+version = "0.10.7"
+
+[[package]]
+name = "md-5"
+version = "0.11.0"
+
+[[package]]
+name = "sha2"
+version = "0.11.3"
+
+[[package]]
+name = "sha3"
+version = "0.12.0"
+
+[[package]]
+name = "hkdf"
+version = "0.13.0"
+
+[[package]]
+name = "hmac"
+version = "0.13.0"
+
+[[package]]
+name = "chacha20poly1305"
+version = "0.11.0"
+
+[[package]]
+name = "aes-gcm"
+version = "0.11.1"
+
+[[package]]
+name = "ml-kem"
+version = "0.3.4"
+
+[[package]]
+name = "ml-dsa"
+version = "0.1.2"
+
+[[package]]
+name = "slh-dsa"
+version = "0.2.0"
+
+[[package]]
+name = "sqlx"
+version = "0.9.1"

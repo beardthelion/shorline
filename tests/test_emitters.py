@@ -104,3 +104,40 @@ def test_cbom_protocol_asset_for_transport_finding_validates():
     asset = next(component for component in instance["components"] if component["type"] == "cryptographic-asset")
     assert asset["cryptoProperties"]["assetType"] == "protocol"
     assert asset["cryptoProperties"]["protocolProperties"]["type"] == "tls"
+
+
+def test_cbom_sorts_inventory_with_and_without_crates():
+    result = sample_result()
+    result.inventory.append(InventoryItem(algorithm="x25519", function="key-establishment", crate=None, version=None))
+
+    instance = json.loads(render_cbom(result))
+
+    validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
+
+
+def test_cbom_emits_one_library_component_per_crate_version():
+    result = sample_result()
+    result.inventory.append(
+        InventoryItem(
+            algorithm="sha256",
+            function="hash",
+            locations=[Location(path="Cargo.lock", line=20)],
+            crate="ring",
+            version="0.17.14",
+        )
+    )
+    result.inventory.append(
+        InventoryItem(
+            algorithm="x25519",
+            function="key-establishment",
+            locations=[Location(path="Cargo.lock", line=20)],
+            crate="ring",
+            version="0.17.14",
+        )
+    )
+
+    instance = json.loads(render_cbom(result))
+
+    validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
+    libraries = [component for component in instance["components"] if component.get("type") == "library" and component["name"] == "ring"]
+    assert len(libraries) == 1
