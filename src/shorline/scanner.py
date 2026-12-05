@@ -78,7 +78,7 @@ def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
         ],
         context="undeclared",
         refs=entry.refs,
-        note=f"cryptographic package {item.crate_name} is present in the dependency graph, but no usage was resolved",
+        note=f"cryptographic {'crate' if item.ecosystem == 'rust' else 'package'} {item.crate_name} is present in the dependency graph, but no usage was resolved",
         scope=item.scope,
         ecosystem=item.ecosystem,
     )
@@ -182,13 +182,12 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
 
     findings: list[Finding] = []
     inventory: list[InventoryItem] = []
-    concrete_dependency_crates = {item.crate_name for item in provider_evidence}
-    for match in semgrep_matches:
-        crate = match.metadata.get("shl_crate")
-        if isinstance(crate, str) and crate:
-            concrete_dependency_crates.add(crate)
+    concrete_dependencies = {(item.crate_name, item.ecosystem) for item in provider_evidence}
+    for finding in semgrep_findings:
+        if finding.crate:
+            concrete_dependencies.add((finding.crate, finding.ecosystem))
     for item in dependency_evidence:
-        if item.crate_name in concrete_dependency_crates:
+        if (item.crate_name, item.ecosystem) in concrete_dependencies:
             continue
         finding = dependency_finding(item, catalog)
         findings.append(finding)

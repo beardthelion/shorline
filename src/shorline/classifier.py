@@ -27,6 +27,8 @@ DEFAULT_SEVERITY = {
     "A8": "low",
 }
 
+RULE_ECOSYSTEMS = {"rust": "rust", "go": "go", "js": "npm", "python": "pypi"}
+
 DEFAULT_EXPOSURE = {
     "Q0": "grover-only",
     "Q1": "none",
@@ -87,18 +89,25 @@ def finding_from_match(match: SemgrepMatch, registry: Registry) -> Finding:
         refs=refs,
         note=note,
         crate=str(metadata["shl_crate"]) if isinstance(metadata.get("shl_crate"), str) else None,
-        ecosystem=match.rule_id.split(".")[1] if match.rule_id.startswith("shl.") and len(match.rule_id.split(".")) > 2 else "rust",
+        ecosystem=RULE_ECOSYSTEMS.get(match.rule_id.split(".")[1], "rust") if match.rule_id.startswith("shl.") and len(match.rule_id.split(".")) > 2 else "rust",
     )
 
 
 def attach_dependency_evidence(findings: list[Finding], dependency_evidence) -> None:
-    by_crate = {item.crate_name: item for item in dependency_evidence}
     for finding in findings:
         notes = "\n".join(item.note.lower() for item in finding.evidence)
-        for crate, item in by_crate.items():
-            normalized = crate.replace("-", "_")
-            if finding.crate != crate and normalized not in notes and crate not in notes and normalized not in finding.rule_id:
+        matched_crate = None
+        for item in dependency_evidence:
+            if getattr(item, "ecosystem", "rust") != finding.ecosystem:
                 continue
+            crate = item.crate_name
+            normalized = crate.replace("-", "_").lower()
+            crate_lower = crate.lower()
+            if finding.crate != crate and normalized not in notes and crate_lower not in notes and normalized not in finding.rule_id:
+                continue
+            if matched_crate is not None and crate != matched_crate:
+                continue
+            matched_crate = crate
             location = f"{item.lockfile_path}:{item.line}"
             if not any(evidence.source == "D1" and evidence.location == location for evidence in finding.evidence):
                 finding.evidence.append(
@@ -108,7 +117,6 @@ def attach_dependency_evidence(findings: list[Finding], dependency_evidence) -> 
                         note=f"{item.crate_name} {item.crate_version}",
                     )
                 )
-            break
 
 
 def deduplicate_findings(findings: list[Finding]) -> list[Finding]:

@@ -181,3 +181,19 @@ def test_invalid_utf8_lockfile_is_parse_error(tmp_path):
 
     with pytest.raises(LockfileParseError):
         parse_lockfile(path)
+
+
+def test_rust_dependency_note_retains_phase1_wording():
+    from shorline.lockfile import DependencyEvidence
+    from shorline.scanner import dependency_finding, load_scan_data
+
+    evidence = DependencyEvidence(
+        crate_name="ring",
+        crate_version="0.17.14",
+        lockfile_path="Cargo.lock",
+        line=3,
+        capabilities=["sha256"],
+    )
+    finding = dependency_finding(evidence, load_scan_data()[1])
+
+    assert finding.note.startswith("cryptographic crate ring ")

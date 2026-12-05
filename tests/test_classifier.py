@@ -208,3 +208,58 @@ def test_pure_agility_match_is_first_class_a_finding():
     assert finding.class_name == "A1"
     assert finding.agility == ["A1"]
     assert finding.exposure == "none"
+
+
+def test_rule_language_prefixes_map_to_package_ecosystems():
+    from pathlib import Path
+
+    from shorline.classifier import finding_from_match
+    from shorline.registry import load_registry
+    from shorline.semgrep_runner import SemgrepMatch
+
+    registry = load_registry(Path("data/registry.toml"))
+    for prefix, expected in (("rust", "rust"), ("go", "go"), ("js", "npm"), ("python", "pypi")):
+        finding = finding_from_match(
+            SemgrepMatch(
+                rule_id=f"shl.{prefix}.q0.example",
+                path="src/example",
+                line=1,
+                end_line=1,
+                message="example",
+                metadata={"shl_class": "Q0", "shl_algorithm": "sha256"},
+                snippet=None,
+            ),
+            registry,
+        )
+        assert finding.ecosystem == expected
+
+
+def test_dependency_attachment_is_ecosystem_scoped():
+    from types import SimpleNamespace
+
+    from shorline.classifier import attach_dependency_evidence, finding_from_match
+    from shorline.registry import load_registry
+    from shorline.semgrep_runner import SemgrepMatch
+    from pathlib import Path
+
+    registry = load_registry(Path("data/registry.toml"))
+    finding = finding_from_match(
+        SemgrepMatch(
+            rule_id="shl.js.a1.jwt_fixed_algorithm",
+            path="app.js",
+            line=1,
+            end_line=1,
+            message="jsonwebtoken uses a fixed algorithm",
+            metadata={"shl_class": "A1", "shl_algorithm": "unresolved-crypto"},
+            snippet=None,
+        ),
+        registry,
+    )
+    rust_dependency = SimpleNamespace(crate_name="jsonwebtoken", crate_version="12.0.0", lockfile_path="Cargo.lock", line=10, ecosystem="rust")
+    npm_dependency = SimpleNamespace(crate_name="jsonwebtoken", crate_version="9.0.2", lockfile_path="package-lock.json", line=1, ecosystem="npm")
+
+    attach_dependency_evidence([finding], [rust_dependency, npm_dependency])
+
+    d1 = [item for item in finding.evidence if item.source == "D1"]
+    assert len(d1) == 1
+    assert d1[0].location == "package-lock.json:1"
