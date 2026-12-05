@@ -1,0 +1,6 @@
+[[expect]]
+rule_id = "shl.rust.q3.ring_provider_install"
+class = "Q3"
+algorithm = "x25519"
+path = "src/lib.rs"
+agility = ["A7"]

@@ -1,0 +1,16 @@
+fixed_twin_of = "agility_lengths_positive"
+
+[[forbid]]
+rule_id = "shl.rust.a1.hardcoded_alg"
+
+[[forbid]]
+rule_id = "shl.rust.a2.fixed_signature_or_key_length"
+
+[[forbid]]
+rule_id = "shl.rust.a2.fixed_base64_signature_length"
+
+[[forbid]]
+rule_id = "shl.rust.a3.identifier_length_cap"
+
+[[forbid]]
+rule_id = "shl.rust.a5.public_concrete_ed25519_key"

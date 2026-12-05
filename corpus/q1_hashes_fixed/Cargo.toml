@@ -1,0 +1,5 @@
+[package]
+name = "q1-hashes-fixed"
+version = "0.1.0"
+edition = "2021"
+

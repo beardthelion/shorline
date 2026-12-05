@@ -5,7 +5,12 @@ import sys
 from pathlib import Path
 
 from shorline import __version__
+from shorline.emitters.cbom import render_cbom
+from shorline.emitters.human import render_human
 from shorline.emitters.native import render_native
+from shorline.emitters.sarif import render_sarif
+from shorline.corpus import CorpusError, validate_corpus
+from shorline.policy import PolicyError, apply_policy
 from shorline.scanner import OperationalError, scan_target
 
 
@@ -42,8 +47,17 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
 
     if args.command == "corpus-validate":
-        print("corpus validation is not implemented yet", file=sys.stderr)
-        return 2
+        try:
+            report = validate_corpus(args.corpus_dir)
+        except CorpusError as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        if report.failures:
+            for failure in report.failures:
+                print(failure, file=sys.stderr)
+            return 1
+        print(f"corpus validation passed: {len(report.cases)} cases")
+        return 0
 
     scan_root = args.target_dir
     if not scan_root.is_dir():
@@ -52,15 +66,23 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         result = scan_target(scan_root, catalog_override=args.catalog, cargo_metadata_path=args.cargo_metadata)
-    except OperationalError as exc:
+        policy_path = args.policy
+        if policy_path is None and (scan_root / "shorline.toml").is_file():
+            policy_path = scan_root / "shorline.toml"
+        apply_policy(result, policy_path=policy_path, baseline_path=args.baseline, as_of=args.as_of)
+    except (OperationalError, PolicyError) as exc:
         print(str(exc), file=sys.stderr)
         return 2
 
     if args.json is not None:
         write_or_print(render_native(result), args.json)
-    else:
-        print("shorline scan complete: 0 findings")
-    return 0
+    if args.cbom is not None:
+        write_or_print(render_cbom(result), args.cbom)
+    if args.sarif is not None:
+        write_or_print(render_sarif(result, include_info=args.include_info), args.sarif)
+    if args.json != "-":
+        print(render_human(result), end="")
+    return 1 if any(finding.gating for finding in result.findings) else 0
 
 
 if __name__ == "__main__":

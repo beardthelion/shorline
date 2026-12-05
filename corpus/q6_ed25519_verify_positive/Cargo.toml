@@ -1,0 +1,5 @@
+[package]
+name = "q6-ed25519-verify-positive"
+version = "0.1.0"
+edition = "2021"
+

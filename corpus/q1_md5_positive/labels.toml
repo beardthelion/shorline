@@ -1,0 +1,5 @@
+[[expect]]
+rule_id = "shl.rust.q1.md5_constructor"
+class = "Q1"
+algorithm = "md5"
+path = "src/lib.rs"

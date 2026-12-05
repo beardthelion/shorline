@@ -1,0 +1,7 @@
+fixed_twin_of = "q1_sha1_positive"
+
+[[forbid]]
+rule_id = "shl.rust.q1.sha1_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q1.md5_constructor"

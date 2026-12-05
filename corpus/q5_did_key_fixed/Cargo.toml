@@ -1,0 +1,5 @@
+[package]
+name = "q5-did-key-fixed"
+version = "0.1.0"
+edition = "2021"
+

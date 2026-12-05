@@ -1,0 +1,13 @@
+fixed_twin_of = "q3_aws_lc_provider_positive"
+
+[[expect]]
+rule_id = "shl.rust.q4.provider.rustls"
+class = "Q4"
+algorithm = "x25519mlkem768"
+path = "Cargo.toml"
+
+[[forbid]]
+rule_id = "shl.rust.q3.ring_provider_install"
+
+[[forbid]]
+rule_id = "shl.rust.q3.aws_lc_provider_without_pq_preference"

@@ -1,0 +1,5 @@
+[[expect]]
+rule_id = "shl.rust.q2.hpke_classical_seal"
+class = "Q2"
+algorithm = "x25519"
+path = "src/lib.rs"

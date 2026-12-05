@@ -1,0 +1,7 @@
+fixed_twin_of = "q2_crypto_box_positive"
+
+[[forbid]]
+rule_id = "shl.rust.q2.crypto_box_seal"
+
+[[forbid]]
+rule_id = "shl.rust.q2.hpke_classical_seal"

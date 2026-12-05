@@ -1,0 +1,10 @@
+fixed_twin_of = "q6_ed25519_sign_positive"
+
+[[forbid]]
+rule_id = "shl.rust.q6.ed25519_sign_longlived"
+
+[[forbid]]
+rule_id = "shl.rust.q6.ed25519_verify_longlived"
+
+[[forbid]]
+rule_id = "shl.rust.q7.ed25519_bounded_verify"

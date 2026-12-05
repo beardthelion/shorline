@@ -1,0 +1,6 @@
+[[expect]]
+rule_id = "shl.rust.q3.aws_lc_provider_without_pq_preference"
+class = "Q3"
+algorithm = "x25519"
+path = "src/lib.rs"
+agility = ["A7"]

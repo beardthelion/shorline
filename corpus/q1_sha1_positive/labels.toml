@@ -1,0 +1,5 @@
+[[expect]]
+rule_id = "shl.rust.q1.sha1_constructor"
+class = "Q1"
+algorithm = "sha1"
+path = "src/lib.rs"

@@ -10,23 +10,25 @@ rules:
       shl_confidence: medium
       shl_crate: ed25519-dalek
       shl_note: Ed25519 signature has no visible expiry or binding and must be treated as long-lived
-    pattern-either:
-      - pattern: |
-          let $KEY = ed25519_dalek::SigningKey::from_bytes(...);
-          ...
-          $KEY.sign(...);
-      - pattern: |
-          let $KEY = SigningKey::from_bytes(...);
-          ...
-          $KEY.sign(...);
-      - pattern: |
-          let $KEY = ed25519_dalek::SigningKey::generate(...);
-          ...
-          $KEY.sign(...);
-      - pattern: |
-          let $KEY = SigningKey::generate(...);
-          ...
-          $KEY.sign(...);
+    patterns:
+      - pattern-either:
+          - pattern: |
+              let $KEY = ed25519_dalek::SigningKey::from_bytes(...);
+              ...
+              $KEY.sign(...);
+          - pattern: |
+              let $KEY = SigningKey::from_bytes(...);
+              ...
+              $KEY.sign(...);
+          - pattern: |
+              let $KEY = ed25519_dalek::SigningKey::generate(...);
+              ...
+              $KEY.sign(...);
+          - pattern: |
+              let $KEY = SigningKey::generate(...);
+              ...
+              $KEY.sign(...);
+      - pattern-not-regex: '(?i)(expiry|expires|max_age|window|nonce|\bexp\b)'
 
   - id: shl.rust.q6.ed25519_verify_longlived
     languages: [rust]
@@ -39,15 +41,25 @@ rules:
       shl_confidence: medium
       shl_crate: ed25519-dalek
       shl_note: Ed25519 verification has no visible expiry or binding and must be treated as long-lived
-    pattern-either:
-      - pattern: |
-          let $KEY = ed25519_dalek::VerifyingKey::from_bytes(...);
-          ...
-          $KEY.verify(...);
-      - pattern: |
-          let $KEY = VerifyingKey::from_bytes(...);
-          ...
-          $KEY.verify(...);
+    patterns:
+      - pattern-either:
+          - pattern: |
+              let $KEY = ed25519_dalek::VerifyingKey::from_bytes(...);
+              ...
+              $KEY.verify(...);
+          - pattern: |
+              let $KEY = ed25519_dalek::VerifyingKey::from_bytes(...).unwrap();
+              ...
+              $KEY.verify(...);
+          - pattern: |
+              let $KEY = VerifyingKey::from_bytes(...);
+              ...
+              $KEY.verify(...);
+          - pattern: |
+              let $KEY = VerifyingKey::from_bytes(...).unwrap();
+              ...
+              $KEY.verify(...);
+      - pattern-not-regex: '(?i)(expiry|expires|max_age|window|nonce|\bexp\b)'
 
   - id: shl.rust.q7.ed25519_bounded_verify
     languages: [rust]

@@ -89,6 +89,101 @@ def test_scan_reports_sha1_source_usage(tmp_path, capsys):
     output = json.loads(capsys.readouterr().out)
     finding = next(item for item in output["findings"] if item["class"] == "Q1")
     assert finding["algorithm"] == "sha1"
-    assert finding["confidence"] == "high"
+    assert finding["confidence"] == "medium"
     assert finding["evidence"][0]["source"] == "D3"
     assert finding["locations"][0]["path"] == "src/lib.rs"
+
+
+def test_scan_writes_cbom_sarif_and_default_human_output(tmp_path, capsys):
+    cbom = tmp_path / "out.cbom.json"
+    sarif = tmp_path / "out.sarif"
+
+    rc = main(["scan", str(tmp_path), "--cbom", str(cbom), "--sarif", str(sarif)])
+
+    assert rc == 0
+    assert json.loads(cbom.read_text(encoding="utf-8"))["bomFormat"] == "CycloneDX"
+    assert json.loads(sarif.read_text(encoding="utf-8"))["version"] == "2.1.0"
+    assert "shorline" in capsys.readouterr().out
+
+
+def make_q2_tree(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "pub fn wrap() {\n"
+        "    let sealed_box = crypto_box::ChaChaBox::new(&public_key, &secret_key);\n"
+        "    let bytes = sealed_box.seal(&nonce, plaintext).unwrap();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+
+def scan_json(tmp_path, capsys, *extra):
+    rc = main(["scan", str(tmp_path), "--json", *extra])
+    return rc, json.loads(capsys.readouterr().out)
+
+
+def test_seeded_q2_exits_one(tmp_path, capsys):
+    make_q2_tree(tmp_path)
+
+    rc, output = scan_json(tmp_path, capsys)
+
+    assert rc == 1
+    q2 = next(item for item in output["findings"] if item["class"] == "Q2")
+    assert q2["gating"] is True
+    assert q2["confidence"] == "medium"
+    assert q2["context"] == "undeclared"
+
+
+def test_future_baseline_suppresses_q2_and_expired_baseline_does_not(tmp_path, capsys):
+    make_q2_tree(tmp_path)
+    rc, output = scan_json(tmp_path, capsys)
+    assert rc == 1
+    finding_id = next(item for item in output["findings"] if item["class"] == "Q2")["id"]
+    baseline = tmp_path / "baseline.toml"
+    baseline.write_text(
+        f'[[entries]]\nid = "{finding_id}"\nreason = "tracked migration"\nexpires = "2099-01-01"\n',
+        encoding="utf-8",
+    )
+
+    rc, output = scan_json(tmp_path, capsys, "--baseline", str(baseline), "--as-of", "2026-01-01")
+
+    assert rc == 0
+    q2 = next(item for item in output["findings"] if item["class"] == "Q2")
+    assert q2["suppressed"] is True
+    assert q2["gating"] is False
+
+    rc, output = scan_json(tmp_path, capsys, "--baseline", str(baseline), "--as-of", "2099-01-02")
+
+    assert rc == 1
+    q2 = next(item for item in output["findings"] if item["class"] == "Q2")
+    assert q2["suppressed"] is False
+    assert q2["gating"] is True
+
+
+def test_invalid_baseline_is_operational_failure(tmp_path, capsys):
+    make_q2_tree(tmp_path)
+    baseline = tmp_path / "baseline.toml"
+    baseline.write_text('[[entries]]\nid = "shl-aaaaaaaaaaaaaaaa"\nreason = "missing expiry"\n', encoding="utf-8")
+
+    rc = main(["scan", str(tmp_path), "--baseline", str(baseline)])
+
+    assert rc == 2
+    assert "baseline" in capsys.readouterr().err.lower()
+
+
+def test_policy_auto_detects_target_shorline_toml_and_declared_context(tmp_path, capsys):
+    make_q2_tree(tmp_path)
+    (tmp_path / "shorline.toml").write_text(
+        '[[surfaces]]\nname = "private-store"\npaths = ["src/lib.rs"]\nciphertext_exposure = "private"\n',
+        encoding="utf-8",
+    )
+
+    rc, output = scan_json(tmp_path, capsys)
+
+    assert rc == 0
+    assert output["context_declared"] is True
+    q2 = next(item for item in output["findings"] if item["class"] == "Q2")
+    assert q2["context"] == "declared"
+    assert q2["severity"] == "low"
+    assert q2["gating"] is False

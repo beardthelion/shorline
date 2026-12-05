@@ -1,0 +1,7 @@
+fixed_twin_of = "agility_structs_positive"
+
+[[forbid]]
+rule_id = "shl.rust.a4.missing_or_unread_algorithm_tag"
+
+[[forbid]]
+rule_id = "shl.rust.a6.single_signature_container"

@@ -1,0 +1,56 @@
+[[forbid]]
+rule_id = "shl.rust.a1.hardcoded_alg"
+
+[[forbid]]
+rule_id = "shl.rust.a2.fixed_signature_or_key_length"
+
+[[forbid]]
+rule_id = "shl.rust.a2.fixed_base64_signature_length"
+
+[[forbid]]
+rule_id = "shl.rust.a3.identifier_length_cap"
+
+[[forbid]]
+rule_id = "shl.rust.a4.missing_or_unread_algorithm_tag"
+
+[[forbid]]
+rule_id = "shl.rust.a5.public_concrete_ed25519_key"
+
+[[forbid]]
+rule_id = "shl.rust.a6.single_signature_container"
+
+[[forbid]]
+rule_id = "shl.rust.q1.sha1_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q1.md5_constructor"
+
+[[forbid]]
+rule_id = "shl.rust.q2.crypto_box_seal"
+
+[[forbid]]
+rule_id = "shl.rust.q2.hpke_classical_seal"
+
+[[forbid]]
+rule_id = "shl.rust.q3.ring_provider_install"
+
+[[forbid]]
+rule_id = "shl.rust.q3.aws_lc_provider_without_pq_preference"
+
+[[forbid]]
+rule_id = "shl.rust.q5.did_key_ed25519_prefix"
+
+[[forbid]]
+rule_id = "shl.rust.q5.did_key_identifier"
+
+[[forbid]]
+rule_id = "shl.rust.q6.ed25519_sign_longlived"
+
+[[forbid]]
+rule_id = "shl.rust.q6.ed25519_verify_longlived"
+
+[[forbid]]
+rule_id = "shl.rust.q7.ed25519_bounded_verify"
+
+[[forbid]]
+rule_id = "shl.rust.q8.external_secp256k1_sign"

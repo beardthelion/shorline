@@ -1,0 +1,7 @@
+fixed_twin_of = "q5_did_key_positive"
+
+[[forbid]]
+rule_id = "shl.rust.q5.did_key_ed25519_prefix"
+
+[[forbid]]
+rule_id = "shl.rust.q5.did_key_identifier"

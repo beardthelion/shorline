@@ -1,0 +1,106 @@
+import json
+from pathlib import Path
+
+from jsonschema import validators
+
+from shorline.emitters.cbom import render_cbom
+from shorline.emitters.human import render_human
+from shorline.emitters.sarif import render_sarif
+from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def sample_result() -> ScanResult:
+    location = Location(path="src/encrypt.rs", line=12, end_line=14, snippet="bx.seal")
+    finding = Finding(
+        id="shl-0123456789abcdef",
+        rule_id="shl.rust.q2.crypto_box_seal",
+        class_name="Q2",
+        agility=["A4"],
+        exposure="hndl",
+        severity="high",
+        confidence="high",
+        algorithm="x25519",
+        function="key-establishment",
+        locations=[location],
+        evidence=[Evidence(source="D3", location="src/encrypt.rs:12", note="crypto_box seal")],
+        context="declared",
+        refs=["https://www.rfc-editor.org/rfc/rfc7748"],
+        note="X25519 key wrap",
+        gating=True,
+    )
+    return ScanResult(
+        versions={"tool": "0.1.0", "taxonomy": "0", "registry": "0.1.0", "catalog": "0.1.0"},
+        scan_root=".",
+        context_declared=True,
+        findings=[finding],
+        inventory=[InventoryItem(algorithm="x25519", function="key-establishment", locations=[location], crate="crypto_box", version="0.10.0")],
+    )
+
+
+def validate(instance, schema_path):
+    schema = json.loads(schema_path.read_text(encoding="utf-8"))
+    validator_cls = validators.validator_for(schema)
+    validator_cls.check_schema(schema)
+    validator_cls(schema).validate(instance)
+
+
+def test_cbom_validates_against_cyclonedx_16_schema():
+    rendered = render_cbom(sample_result())
+    instance = json.loads(rendered)
+
+    validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
+
+    asset = next(component for component in instance["components"] if component["type"] == "cryptographic-asset")
+    assert asset["cryptoProperties"]["assetType"] == "algorithm"
+    assert asset["cryptoProperties"]["algorithmProperties"]["nistQuantumSecurityLevel"] == 0
+    assert {prop["name"] for prop in asset["properties"]} >= {"shorline:class", "shorline:exposure", "shorline:severity"}
+
+
+def test_sarif_validates_against_210_schema():
+    rendered = render_sarif(sample_result())
+    instance = json.loads(rendered)
+
+    validate(instance, ROOT / "tests" / "schemas" / "sarif-schema-2.1.0.json")
+
+    result = instance["runs"][0]["results"][0]
+    assert result["ruleId"] == "SHL-Q2"
+    assert result["level"] == "error"
+    assert result["partialFingerprints"]["shorlineFindingId"] == "shl-0123456789abcdef"
+
+
+def test_sarif_omits_q4_unless_include_info():
+    result = sample_result()
+    result.findings[0].class_name = "Q4"
+    result.findings[0].severity = "info"
+
+    omitted = json.loads(render_sarif(result))
+    included = json.loads(render_sarif(result, include_info=True))
+
+    assert omitted["runs"][0].get("results", []) == []
+    assert len(included["runs"][0]["results"]) == 1
+
+
+def test_human_report_groups_findings_and_states_static_limits():
+    rendered = render_human(sample_result())
+
+    assert "HNDL exposure" in rendered
+    assert "[Q2] high" in rendered
+    assert "src/encrypt.rs:12" in rendered
+    assert "static scan" in rendered
+    assert "context: declared" in rendered
+    assert "registry 0.1.0" in rendered
+
+
+def test_cbom_protocol_asset_for_transport_finding_validates():
+    result = sample_result()
+    result.findings[0].class_name = "Q3"
+    result.findings[0].severity = "medium"
+    result.findings[0].rule_id = "shl.rust.q3.provider.reqwest"
+
+    instance = json.loads(render_cbom(result))
+    validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
+    asset = next(component for component in instance["components"] if component["type"] == "cryptographic-asset")
+    assert asset["cryptoProperties"]["assetType"] == "protocol"
+    assert asset["cryptoProperties"]["protocolProperties"]["type"] == "tls"

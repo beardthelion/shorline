@@ -1,0 +1,13 @@
+[[expect]]
+rule_id = "shl.rust.a4.missing_or_unread_algorithm_tag"
+class = "Q10"
+algorithm = "unresolved-crypto"
+path = "src/lib.rs"
+agility = ["A4"]
+
+[[expect]]
+rule_id = "shl.rust.a6.single_signature_container"
+class = "Q10"
+algorithm = "unresolved-crypto"
+path = "src/lib.rs"
+agility = ["A6"]

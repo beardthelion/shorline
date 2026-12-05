@@ -1,0 +1,5 @@
+[[expect]]
+rule_id = "shl.rust.q8.external_secp256k1_sign"
+class = "Q8"
+algorithm = "ecdsa-secp256k1"
+path = "src/lib.rs"

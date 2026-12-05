@@ -11,7 +11,7 @@ rules:
       shl_confidence: high
       shl_crate: ed25519-dalek
       shl_note: public API exposes ed25519-dalek concrete key types, forcing downstream breaking changes for migration
-    pattern-regex: 'pub\s+(fn|struct|type|enum)\s+[^\n]{0,200}(ed25519_dalek::)?(SigningKey|VerifyingKey|Keypair)'
+    pattern-regex: 'pub\s+(fn|struct|type|enum)\s+[^\n]{0,200}\b(ed25519_dalek::)?(SigningKey|VerifyingKey|Keypair)\b'
 
   - id: shl.rust.a6.single_signature_container
     languages: [rust]

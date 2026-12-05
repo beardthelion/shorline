@@ -1,0 +1,140 @@
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from shorline.models import Evidence, Finding, Location, ScanResult
+from shorline.policy import PolicyError, apply_policy
+
+
+def q2_finding(finding_id: str = "shl-aaaaaaaaaaaaaaaa", path: str = "src/encrypt.rs") -> Finding:
+    return Finding(
+        id=finding_id,
+        rule_id="shl.rust.q2.crypto_box_seal",
+        class_name="Q2",
+        agility=[],
+        exposure="hndl",
+        severity="high",
+        confidence="high",
+        algorithm="x25519",
+        function="key-establishment",
+        locations=[Location(path=path, line=12)],
+        evidence=[Evidence(source="D3", location=f"{path}:12", note="seal")],
+        context="undeclared",
+        refs=[],
+        note="X25519 key wrap",
+    )
+
+
+def result_with(finding: Finding) -> ScanResult:
+    return ScanResult(versions={"tool": "0.1.0", "taxonomy": "0", "registry": "0.1.0", "catalog": "0.1.0"}, scan_root=".", findings=[finding])
+
+
+def write_policy(tmp_path: Path, text: str) -> Path:
+    path = tmp_path / "shorline.toml"
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_undeclared_context_caps_confidence_at_medium(tmp_path):
+    finding = q2_finding()
+
+    apply_policy(result_with(finding), policy_path=None, baseline_path=None, as_of=None)
+
+    assert finding.confidence == "medium"
+    assert finding.context == "undeclared"
+
+
+def test_default_gating_marks_high_confidence_q2(tmp_path):
+    finding = q2_finding()
+
+    apply_policy(result_with(finding), policy_path=None, baseline_path=None, as_of=None)
+
+    assert finding.gating is True
+    assert finding.suppressed is False
+
+
+def test_baseline_with_future_expiry_suppresses_gating(tmp_path):
+    finding = q2_finding()
+    baseline = tmp_path / "baseline.toml"
+    baseline.write_text(
+        '[[entries]]\nid = "shl-aaaaaaaaaaaaaaaa"\nreason = "tracked migration"\nexpires = "2099-01-01"\n',
+        encoding="utf-8",
+    )
+
+    apply_policy(result_with(finding), policy_path=None, baseline_path=baseline, as_of="2026-01-01")
+
+    assert finding.suppressed is True
+    assert finding.gating is False
+
+
+def test_expired_baseline_stops_suppressing(tmp_path):
+    finding = q2_finding()
+    baseline = tmp_path / "baseline.toml"
+    baseline.write_text(
+        '[[entries]]\nid = "shl-aaaaaaaaaaaaaaaa"\nreason = "tracked migration"\nexpires = "2026-01-01"\n',
+        encoding="utf-8",
+    )
+
+    apply_policy(result_with(finding), policy_path=None, baseline_path=baseline, as_of="2026-01-02")
+
+    assert finding.suppressed is False
+    assert finding.gating is True
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        'id = "shl-aaaaaaaaaaaaaaaa"\nexpires = "2099-01-01"\n',
+        'id = "shl-aaaaaaaaaaaaaaaa"\nreason = "tracked"\n',
+        'id = "shl-aaaaaaaaaaaaaaaa"\nreason = " "\nexpires = "2099-01-01"\n',
+        'id = "shl-aaaaaaaaaaaaaaaa"\nreason = "tracked"\nexpires = "not-a-date"\n',
+    ],
+)
+def test_baseline_requires_nonempty_reason_and_valid_expiry(tmp_path, entry):
+    baseline = tmp_path / "baseline.toml"
+    baseline.write_text(f"[[entries]]\n{entry}", encoding="utf-8")
+
+    with pytest.raises(PolicyError):
+        apply_policy(result_with(q2_finding()), policy_path=None, baseline_path=baseline, as_of=None)
+
+
+def test_private_declared_surface_lowers_q2_and_avoids_default_gate(tmp_path):
+    policy = write_policy(
+        tmp_path,
+        '[[surfaces]]\nname = "private-store"\npaths = ["src/encrypt.rs"]\nciphertext_exposure = "private"\n',
+    )
+    finding = q2_finding()
+    result = result_with(finding)
+
+    apply_policy(result, policy_path=policy, baseline_path=None, as_of=None)
+
+    assert result.context_declared is True
+    assert finding.context == "declared"
+    assert finding.severity == "low"
+    assert finding.gating is False
+
+
+def test_public_declared_surface_keeps_q2_high_and_gating(tmp_path):
+    policy = write_policy(
+        tmp_path,
+        '[[surfaces]]\nname = "public-blobs"\npaths = ["src/encrypt.rs"]\ndata_lifetime_years = 10\nciphertext_exposure = "public"\n',
+    )
+    finding = q2_finding()
+
+    apply_policy(result_with(finding), policy_path=policy, baseline_path=None, as_of=None)
+
+    assert finding.context == "declared"
+    assert finding.severity == "high"
+    assert finding.gating is True
+
+
+def test_invalid_policy_exposure_fails_closed(tmp_path):
+    policy = write_policy(
+        tmp_path,
+        '[[surfaces]]\nname = "bad"\npaths = ["src/encrypt.rs"]\nciphertext_exposure = "sometimes"\n',
+    )
+
+    with pytest.raises(PolicyError):
+        apply_policy(result_with(q2_finding()), policy_path=policy, baseline_path=None, as_of=None)

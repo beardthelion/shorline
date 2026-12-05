@@ -1,0 +1,4 @@
+fixed_twin_of = "q8_secp256k1_positive"
+
+[[forbid]]
+rule_id = "shl.rust.q8.external_secp256k1_sign"
