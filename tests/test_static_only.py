@@ -1,7 +1,13 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
 import socket
+import subprocess
+import sys
+
+import pytest
 
 from shorline.cli import main
 
@@ -63,3 +69,27 @@ def test_test_file_paths_are_test_scope():
     assert is_test_path("tests/integration.rs")
     assert is_test_path("src/test_support.rs")
     assert not is_test_path("src/attestation.rs")
+
+
+def _unshare_net_available() -> bool:
+    if shutil.which("unshare") is None:
+        return False
+    probe = subprocess.run(["unshare", "-rn", "true"], capture_output=True)
+    return probe.returncode == 0
+
+
+@pytest.mark.skipif(not _unshare_net_available(), reason="unshare -rn not permitted in this environment")
+def test_scan_output_is_identical_in_isolated_network_namespace(tmp_path, capsys):
+    write_scan_tree(tmp_path)
+    baseline = scan_native(tmp_path, capsys)
+
+    env = dict(os.environ)
+    env["PYTHONPATH"] = str(os.path.join(os.path.dirname(__file__), "..", "src"))
+    isolated = subprocess.run(
+        ["unshare", "-rn", sys.executable, "-m", "shorline.cli", "scan", str(tmp_path), "--json"],
+        capture_output=True,
+        text=True,
+        env=env,
+    )
+    assert isolated.returncode == 0, isolated.stderr
+    assert isolated.stdout == baseline

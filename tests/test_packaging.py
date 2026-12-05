@@ -45,3 +45,17 @@ def test_wheel_contains_runtime_data_and_scans_empty_tree(tmp_path):
     )
     assert scan.returncode == 0, scan.stderr
     assert '"schema": "shorline/result/0"' in scan.stdout
+
+
+def test_packaged_data_and_rules_match_top_level():
+    repo = Path(__file__).resolve().parents[1]
+    for rel_dir in ("data", "rules/rust"):
+        top_dir = repo / rel_dir
+        pkg_dir = repo / "src" / "shorline" / rel_dir
+        top_files = sorted(p.relative_to(top_dir) for p in top_dir.rglob("*") if p.is_file())
+        pkg_files = sorted(p.relative_to(pkg_dir) for p in pkg_dir.rglob("*") if p.is_file())
+        assert pkg_files == top_files, f"file list mismatch under {rel_dir}"
+        for rel in top_files:
+            assert (pkg_dir / rel).read_bytes() == (top_dir / rel).read_bytes(), (
+                f"packaged {rel_dir}/{rel} drifted from top-level copy"
+            )
