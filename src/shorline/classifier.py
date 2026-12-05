@@ -70,33 +70,37 @@ def finding_from_match(match: SemgrepMatch, registry: Registry) -> Finding:
         context="undeclared",
         refs=refs,
         note=note,
+        crate=str(metadata["shl_crate"]) if isinstance(metadata.get("shl_crate"), str) else None,
     )
 
 
 def attach_dependency_evidence(findings: list[Finding], dependency_evidence) -> None:
     by_crate = {item.crate_name: item for item in dependency_evidence}
     for finding in findings:
-        for evidence in finding.evidence:
-            note = evidence.note.lower()
-            for crate, item in by_crate.items():
-                if crate.replace("-", "_") in note or crate in note or crate.replace("-", "_") in finding.rule_id:
-                    finding.evidence.append(
-                        Evidence(
-                            source="D1",
-                            location=f"{item.lockfile_path}:{item.line}",
-                            note=f"{item.crate_name} {item.crate_version}",
-                        )
+        notes = "\n".join(item.note.lower() for item in finding.evidence)
+        for crate, item in by_crate.items():
+            normalized = crate.replace("-", "_")
+            if finding.crate != crate and normalized not in notes and crate not in notes and normalized not in finding.rule_id:
+                continue
+            location = f"{item.lockfile_path}:{item.line}"
+            if not any(evidence.source == "D1" and evidence.location == location for evidence in finding.evidence):
+                finding.evidence.append(
+                    Evidence(
+                        source="D1",
+                        location=location,
+                        note=f"{item.crate_name} {item.crate_version}",
                     )
-                    break
+                )
+            break
 
 
 def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
-    merged: dict[tuple[str, str, int, str, tuple[str, ...]], Finding] = {}
+    merged: dict[tuple[str, str, str, str, tuple[str, ...]], Finding] = {}
     for finding in findings:
         key = (
+            finding.rule_id,
             finding.class_name,
             finding.primary_path(),
-            finding.primary_line(),
             finding.algorithm,
             tuple(sorted(finding.agility)),
         )
@@ -104,6 +108,13 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
             merged[key] = finding
             continue
         existing = merged[key]
+        seen_locations = {(location.path, location.line, location.end_line) for location in existing.locations}
+        for location in finding.locations:
+            location_key = (location.path, location.line, location.end_line)
+            if location_key not in seen_locations:
+                existing.locations.append(location)
+                seen_locations.add(location_key)
+        existing.locations.sort(key=lambda location: (location.path, location.line, location.end_line or location.line))
         seen_evidence = {(item.source, item.location, item.note) for item in existing.evidence}
         for item in finding.evidence:
             evidence_key = (item.source, item.location, item.note)
@@ -111,3 +122,21 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
                 existing.evidence.append(item)
                 seen_evidence.add(evidence_key)
     return list(merged.values())
+
+
+def suppress_bounded_signature_overlap(findings: list[Finding]) -> list[Finding]:
+    bounded = [finding for finding in findings if finding.class_name == "Q7"]
+    suppressed_ids = set()
+    for finding in findings:
+        if finding.class_name != "Q6":
+            continue
+        for other in bounded:
+            if other.primary_path() != finding.primary_path() or other.algorithm != finding.algorithm:
+                continue
+            for finding_location in finding.locations:
+                line = finding_location.line
+                for location in other.locations:
+                    end = location.end_line or location.line
+                    if location.line <= line <= end:
+                        suppressed_ids.add(finding.id)
+    return [finding for finding in findings if finding.id not in suppressed_ids]

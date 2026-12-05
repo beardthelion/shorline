@@ -49,6 +49,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
     assert finding["gating"] is False
     assert finding["evidence"][0]["source"] == "D1"
     assert finding["locations"][0]["path"] == "Cargo.lock"
+    assert any(item["crate"] == "ring" and item["algorithm"] == "x25519" for item in output["inventory"])
 
 
 def test_scan_reports_manifest_provider_selection(tmp_path, capsys):
@@ -187,3 +188,17 @@ def test_policy_auto_detects_target_shorline_toml_and_declared_context(tmp_path,
     assert q2["context"] == "declared"
     assert q2["severity"] == "low"
     assert q2["gating"] is False
+
+
+def test_scan_ignores_usage_inside_cfg_test_module(tmp_path, capsys):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "pub fn object_id() {\n    let value = 32;\n}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n    fn hashes() {\n        let mut digest = sha1::Sha1::new();\n    }\n}\n",
+        encoding="utf-8",
+    )
+
+    rc, output = scan_json(tmp_path, capsys)
+
+    assert rc == 0
+    assert not [item for item in output["findings"] if item["class"] == "Q1"]

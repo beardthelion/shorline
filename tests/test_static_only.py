@@ -1,0 +1,65 @@
+from __future__ import annotations
+
+import json
+import socket
+
+from shorline.cli import main
+
+
+def write_scan_tree(tmp_path):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "pub fn object_id() {\n    let mut digest = sha1::Sha1::new();\n}\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "build.rs").write_text(
+        'fn main() { std::fs::write("executed-marker", "no").unwrap(); }\n',
+        encoding="utf-8",
+    )
+
+
+def scan_native(tmp_path, capsys):
+    rc = main(["scan", str(tmp_path), "--json"])
+    assert rc == 0
+    return capsys.readouterr().out
+
+
+def test_scan_never_executes_build_rs(tmp_path, capsys):
+    write_scan_tree(tmp_path)
+
+    scan_native(tmp_path, capsys)
+
+    assert not (tmp_path / "executed-marker").exists()
+
+
+def test_scan_output_is_identical_with_python_sockets_disabled(tmp_path, capsys, monkeypatch):
+    write_scan_tree(tmp_path)
+    baseline = scan_native(tmp_path, capsys)
+
+    def deny_socket(*args, **kwargs):
+        raise AssertionError("scanner opened a network-capable socket")
+
+    monkeypatch.setattr(socket, "socket", deny_socket)
+    offline = scan_native(tmp_path, capsys)
+
+    assert offline == baseline
+    assert json.loads(offline)["schema"] == "shorline/result/0"
+
+
+def test_two_scans_are_byte_identical(tmp_path, capsys):
+    write_scan_tree(tmp_path)
+
+    first = scan_native(tmp_path, capsys)
+    second = scan_native(tmp_path, capsys)
+
+    assert first == second
+
+
+def test_test_file_paths_are_test_scope():
+    from shorline.test_scope import is_test_path
+
+    assert is_test_path("crates/node/src/api/status/tests.rs")
+    assert is_test_path("tests/integration.rs")
+    assert is_test_path("src/test_support.rs")
+    assert not is_test_path("src/attestation.rs")

@@ -5,13 +5,14 @@ from pathlib import Path
 
 from shorline import TAXONOMY_VERSION, __version__
 from shorline.catalog import Catalog, CatalogValidationError, load_catalog
-from shorline.classifier import attach_dependency_evidence, deduplicate_findings, finding_from_match
+from shorline.classifier import attach_dependency_evidence, deduplicate_findings, finding_from_match, suppress_bounded_signature_overlap
 from shorline.ids import stable_finding_id
 from shorline.lockfile import DependencyEvidence, LockfileParseError, scan_lockfiles
 from shorline.manifest import ManifestParseError, ProviderEvidence, scan_manifests
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
 from shorline.registry import Registry, RegistryValidationError, load_registry
 from shorline.semgrep_runner import SemgrepExecutionError, run_semgrep
+from shorline.test_scope import is_test_location
 
 
 class OperationalError(Exception):
@@ -114,6 +115,11 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     except (LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
 
+    semgrep_matches = [
+        match
+        for match in semgrep_matches
+        if not is_test_location(scan_root.resolve(), match.path, match.line)
+    ]
     semgrep_findings = [finding_from_match(match, registry) for match in semgrep_matches]
     attach_dependency_evidence(semgrep_findings, dependency_evidence)
 
@@ -129,15 +135,16 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
             continue
         finding = dependency_finding(item, catalog)
         findings.append(finding)
-        inventory.append(
-            InventoryItem(
-                algorithm=finding.algorithm,
-                function=finding.function,
-                locations=finding.locations,
-                crate=item.crate_name,
-                version=item.crate_version,
+        for capability in sorted(item.capabilities):
+            inventory.append(
+                InventoryItem(
+                    algorithm=capability,
+                    function=registry.entries[capability].function,
+                    locations=finding.locations,
+                    crate=item.crate_name,
+                    version=item.crate_version,
+                )
             )
-        )
 
     for item in provider_evidence:
         finding = provider_finding(item, registry, catalog)
@@ -160,7 +167,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
             )
         )
     findings.extend(semgrep_findings)
-    findings = deduplicate_findings(findings)
+    findings = suppress_bounded_signature_overlap(deduplicate_findings(findings))
 
     return ScanResult(
         versions={

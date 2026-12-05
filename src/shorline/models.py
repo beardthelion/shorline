@@ -51,6 +51,7 @@ class Finding:
     note: str
     gating: bool = False
     suppressed: bool = False
+    crate: str | None = None
 
     def primary_path(self) -> str:
         return self.locations[0].path if self.locations else ""
