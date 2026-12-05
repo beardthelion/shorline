@@ -1,4 +1,4 @@
-# Idea: pq-inventory
+# Idea: shorline
 
 Status: draft v0, 2026-12-04.
 
@@ -44,7 +44,7 @@ All counts below were read on 2026-12-04.
 
 **Cargo ecosystem tools.** `cargo-audit` (https://github.com/rustsec/rustsec, 2004 stars) matches `Cargo.lock` against the RustSec advisory database, so it reports known vulnerabilities and not crypto use or migration exposure. `cyclonedx-rust-cargo` (https://github.com/CycloneDX/cyclonedx-rust-cargo, 187 stars) produces an SBOM from Cargo projects. It lists crates and has no cryptographic classification. Neither is a competitor, and the second is a plausible input.
 
-**Gaps pq-inventory targets.**
+**Gaps shorline targets.**
 
 1. Rust, both the lockfile and the source, without SonarQube.
 2. Classification by attack type and context, with severity that follows from it.

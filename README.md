@@ -1,8 +1,49 @@
-# pq-inventory
+# shorline
 
-Status: draft. There is no code yet, only the idea, a spec and a plan.
+Status: Phase 1 MVP implementation. The scanner, policy engine, emitters, corpus validator and validation report are present; the underlying spec remains a draft.
 
-pq-inventory is a planned static scanner that inventories the cryptography in a Rust codebase and classifies each use by what a quantum computer would do to it. It reads `Cargo.lock`, `Cargo.toml` and source, and it emits a CycloneDX CBOM, SARIF and a human report. It does not build, run or contact the target.
+shorline is a planned static scanner that inventories the cryptography in a Rust codebase and classifies each use by what a quantum computer would do to it. It reads `Cargo.lock`, `Cargo.toml` and source, and it emits a CycloneDX CBOM, SARIF and a human report. It does not build, run or contact the target.
+
+## Install
+
+Requires Python 3.11 or newer and Semgrep on `PATH`.
+
+```console
+$ python -m pip install -e '.[test]'
+$ python -m pip install semgrep
+```
+
+## 60-second quickstart
+
+Scan a Rust source tree without building or running it:
+
+```console
+$ shorline scan /path/to/rust-project --json result.json --cbom cbom.json --sarif results.sarif
+```
+
+The human report goes to standard output unless native JSON is written there. Exit codes are `0` for no unsuppressed gating finding, `1` for at least one gating finding, and `2` for an operational or input error.
+
+Validate the scanner against the labeled corpus:
+
+```console
+$ shorline corpus-validate corpus/
+```
+
+## CI gating example
+
+```yaml
+- run: python -m pip install -e . semgrep
+- run: shorline scan . --policy shorline.toml --sarif shorline.sarif
+```
+
+A repository can place `shorline.toml` at its root or pass `--policy`. Baseline entries require a reason and expiry date:
+
+```toml
+[[entries]]
+id = "shl-0123456789abcdef"
+reason = "Migration tracked in issue 42"
+expires = "2027-06-01"
+```
 
 ## Why
 
@@ -14,7 +55,7 @@ Most "quantum-vulnerable crypto" lists stop at the algorithm name: RSA, ECDSA, X
 
 A separate set of findings has nothing to do with quantum math: code that cannot switch algorithms without a rewrite. Fixed signature lengths, a hardcoded `alg`, an identifier length cap that would reject any post-quantum key, a TLS provider pinned to one that has no hybrid key exchange. The spec calls these agility findings.
 
-The worked example is a manual review of Twigpine/node at commit `cc9ad3f`, which sorted each use of cryptography it found into these buckets by hand. pq-inventory is that review turned into a tool. See `docs/SPEC.md`, appendix A.
+The worked example is a manual review of Twigpine/node at commit `cc9ad3f`, which sorted each use of cryptography it found into these buckets by hand. shorline is that review turned into a tool. See `docs/SPEC.md`, appendix A.
 
 ## Prior art in one paragraph
 
@@ -34,8 +75,8 @@ IBM's sonar-cryptography and CBOMkit cover Java, Python and Go, with C# in devel
 Everything below is hand-written to show the intended shape. No tool produced it. The locations are borrowed from the Twigpine review, not from a scan.
 
 ```console
-$ pq-inventory scan ./some-rust-project
-pq-inventory (example output, not real)
+$ shorline scan ./some-rust-project
+shorline (example output, not real)
 
 HNDL exposure
   [Q2] high    X25519 key wrap, ciphertext stored durably
@@ -66,7 +107,7 @@ Summary: 2 high, 1 medium, 2 agility, 1 mitigated   exit code 1
 ```
 README.md
 docs/IDEA.md     problem, prior art, why Rust first
-docs/SPEC.md     draft v0, clause IDs PQI-1 and up
+docs/SPEC.md     draft v0, clause IDs SHL-1 and up
 docs/PLAN.md     phases, success criteria, risks
 ```
 
