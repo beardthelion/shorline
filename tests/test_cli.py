@@ -202,3 +202,50 @@ def test_scan_ignores_usage_inside_cfg_test_module(tmp_path, capsys):
 
     assert rc == 0
     assert not [item for item in output["findings"] if item["class"] == "Q1"]
+
+
+def test_workspace_template_does_not_emit_provider_finding(tmp_path, capsys):
+    (tmp_path / "Cargo.toml").write_text(
+        '''
+[workspace]
+members = []
+
+[workspace.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+''',
+        encoding="utf-8",
+    )
+
+    rc, output = scan_json(tmp_path, capsys)
+
+    assert rc == 0
+    assert output["findings"] == []
+
+
+def test_hybrid_feature_resolution_reclassifies_explicit_aws_lc_install(tmp_path, capsys):
+    (tmp_path / "Cargo.toml").write_text(
+        '''
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+''',
+        encoding="utf-8",
+    )
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "pub fn install() {\n    rustls::crypto::aws_lc_rs::default_provider().install_default().unwrap();\n}\n",
+        encoding="utf-8",
+    )
+
+    rc, output = scan_json(tmp_path, capsys)
+
+    assert rc == 0
+    source_findings = [item for item in output["findings"] if item["locations"][0]["path"] == "src/lib.rs"]
+    assert len(source_findings) == 1
+    assert source_findings[0]["class"] == "Q4"
+    assert source_findings[0]["algorithm"] == "x25519mlkem768"
+    assert source_findings[0]["agility"] == []

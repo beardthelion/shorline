@@ -221,5 +221,11 @@ def apply_policy(result: ScanResult, policy_path: Path | None, baseline_path: Pa
         finding.suppressed = finding.id in active_baseline_ids
         severity_passes = SEVERITY_ORDER.get(finding.severity, -1) >= SEVERITY_ORDER[policy.min_severity]
         confidence_passes = CONFIDENCE_RANK.get(finding.confidence, 99) <= CONFIDENCE_RANK[policy.min_confidence]
-        finding.gating = finding.class_name in policy.classes and severity_passes and confidence_passes and not finding.suppressed
+        finding.gating = (
+            finding.scope not in {"dev", "build"}
+            and finding.class_name in policy.classes
+            and severity_passes
+            and confidence_passes
+            and not finding.suppressed
+        )
     return result

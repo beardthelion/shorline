@@ -46,7 +46,7 @@ def load_scan_data(catalog_override: Path | None = None) -> tuple[Registry, Cata
 def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
     path = item.lockfile_path
     algorithm = "unresolved-crypto"
-    rule_id = f"shl.rust.q10.dependency.{item.crate_name}"
+    rule_id = f"shl.rust.q10.dependency.{item.crate_name}.{item.crate_version}"
     location = Location(path=path, line=item.line)
     return Finding(
         id=stable_finding_id(rule_id, path, algorithm),
@@ -102,7 +102,33 @@ def provider_finding(item: ProviderEvidence, registry: Registry, catalog: Catalo
         context="undeclared",
         refs=refs,
         note=f"{item.crate_name} TLS configuration {'prefers a hybrid key exchange' if item.class_name == 'Q4' else 'selects a classical-only TLS provider'}",
+        scope=item.scope,
     )
+
+
+def cross_check_provider_installations(findings: list[Finding], provider_evidence: list[ProviderEvidence]) -> None:
+    """Reconcile explicit aws-lc-rs installation with resolved rustls features."""
+    hybrid = next((item for item in provider_evidence if item.crate_name == "rustls" and item.class_name == "Q4" and item.scope == "normal"), None)
+    if hybrid is None:
+        return
+    for finding in findings:
+        if finding.rule_id != "shl.rust.q3.aws_lc_provider_without_pq_preference":
+            continue
+        finding.rule_id = "shl.rust.q4.aws_lc_provider_with_pq_preference"
+        finding.class_name = "Q4"
+        finding.agility = []
+        finding.exposure = "mitigated"
+        finding.severity = "info"
+        finding.algorithm = "x25519mlkem768"
+        finding.note = "aws-lc-rs provider installation is cross-checked against a hybrid-preferring rustls configuration"
+        d2 = Evidence(
+            source="D2",
+            location=f"{hybrid.manifest_path}:{hybrid.line}",
+            note="rustls feature selection enables aws-lc-rs and prefer-post-quantum",
+        )
+        if d2.location not in {item.location for item in finding.evidence}:
+            finding.evidence.append(d2)
+        finding.id = stable_finding_id(finding.rule_id, finding.primary_path(), finding.algorithm)
 
 
 def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_metadata_path: Path | None = None) -> ScanResult:
@@ -110,7 +136,14 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     registry, catalog = load_scan_data(catalog_override)
     try:
         dependency_evidence = scan_lockfiles(scan_root.resolve(), registry, catalog)
-        provider_evidence = scan_manifests(scan_root.resolve(), cargo_metadata_path=cargo_metadata_path)
+        locked_versions: dict[str, set[str]] = {}
+        for item in dependency_evidence:
+            locked_versions.setdefault(item.crate_name, set()).add(item.crate_version)
+        provider_evidence = scan_manifests(
+            scan_root.resolve(),
+            cargo_metadata_path=cargo_metadata_path,
+            locked_versions=locked_versions,
+        )
         semgrep_matches = run_semgrep(scan_root.resolve(), repository_root() / "rules" / "rust")
     except (LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
@@ -121,6 +154,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         if not is_test_location(scan_root.resolve(), match.path, match.line)
     ]
     semgrep_findings = [finding_from_match(match, registry) for match in semgrep_matches]
+    cross_check_provider_installations(semgrep_findings, provider_evidence)
     attach_dependency_evidence(semgrep_findings, dependency_evidence)
 
     findings: list[Finding] = []

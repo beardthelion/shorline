@@ -51,24 +51,17 @@ def parse_lockfile(path: Path) -> Lockfile:
     try:
         text = path.read_text(encoding="utf-8")
         raw = tomllib.loads(text)
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
 
-    line_numbers: dict[str, int] = {}
-    current_line: int | None = None
-    current_name: str | None = None
+    package_lines: list[int] = []
     for number, line in enumerate(text.splitlines(), start=1):
-        stripped = line.strip()
-        if stripped == "[[package]]":
-            current_line = number
-            current_name = None
-        elif stripped.startswith("name =") and current_line is not None and current_name is None:
-            current_name = stripped.split("=", 1)[1].strip().strip('"')
-            line_numbers[current_name] = current_line
+        if line.strip() == "[[package]]":
+            package_lines.append(number)
 
     packages: dict[str, LockedPackage] = {}
     graph: dict[str, list[str]] = {}
-    for item in raw.get("package", []):
+    for index, item in enumerate(raw.get("package", [])):
         name = item.get("name")
         version = item.get("version")
         if not isinstance(name, str) or not isinstance(version, str):
@@ -81,7 +74,7 @@ def parse_lockfile(path: Path) -> Lockfile:
             source=item.get("source"),
             checksum=item.get("checksum"),
             dependencies=dependency_names,
-            line=line_numbers.get(name, 1),
+            line=package_lines[index] if index < len(package_lines) else 1,
         )
         if name in packages:
             key = f"{name} {version}"
@@ -116,6 +109,62 @@ def discover_lockfiles(scan_root: Path) -> list[Path]:
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())
 
 
+def _version_tuple(version: str) -> tuple[int, int, int] | None:
+    parts = version.split(".")
+    try:
+        return (
+            int(parts[0]),
+            int(parts[1]) if len(parts) > 1 else 0,
+            int(parts[2].split("-")[0].split("+")[0]) if len(parts) > 2 else 0,
+        )
+    except (ValueError, IndexError):
+        return None
+
+
+def _compare(version: tuple[int, int, int], operator: str, bound: tuple[int, int, int]) -> bool:
+    if operator == ">=":
+        return version >= bound
+    if operator == ">":
+        return version > bound
+    if operator == "<=":
+        return version <= bound
+    if operator == "<":
+        return version < bound
+    if operator in {"=", "=="}:
+        return version == bound
+    raise ValueError(operator)
+
+
+def catalog_version_matches(version_range: str | None, version: str) -> bool:
+    if not version_range:
+        return True
+    parsed_version = _version_tuple(version)
+    if parsed_version is None:
+        return False
+    for raw_part in version_range.split(","):
+        part = raw_part.strip()
+        if not part:
+            continue
+        operator = "=="
+        bound_text = part
+        for candidate in (">=", "<=", "==", ">", "<", "="):
+            if part.startswith(candidate):
+                operator = candidate
+                bound_text = part[len(candidate) :].strip()
+                break
+        bound = _version_tuple(bound_text)
+        if bound is None:
+            return False
+        if part[0].isdigit() and operator == "==":
+            major, minor, _patch = bound
+            upper = (major, minor + 1, 0) if major == 0 else (major + 1, 0, 0)
+            if not (parsed_version >= bound and parsed_version < upper):
+                return False
+        elif not _compare(parsed_version, operator, bound):
+            return False
+    return True
+
+
 def scan_lockfiles(scan_root: Path, registry: Registry, catalog: Catalog) -> list[DependencyEvidence]:
     del registry  # catalog validation against the registry happens at startup
     root = scan_root.resolve()
@@ -123,13 +172,13 @@ def scan_lockfiles(scan_root: Path, registry: Registry, catalog: Catalog) -> lis
     for lockfile_path in discover_lockfiles(root):
         lockfile = parse_lockfile(lockfile_path)
         relative = lockfile_path.relative_to(root).as_posix()
-        seen: set[str] = set()
         for package_key in sorted(lockfile.packages):
             package = lockfile.packages[package_key]
-            if package.name in seen or package.name not in catalog.entries:
+            if package.name not in catalog.entries:
                 continue
-            seen.add(package.name)
             entry = catalog.entries[package.name]
+            if not catalog_version_matches(entry.versions, package.version):
+                continue
             evidence.append(
                 DependencyEvidence(
                     crate_name=package.name,

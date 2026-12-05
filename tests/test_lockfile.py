@@ -132,3 +132,44 @@ def test_discover_lockfiles_fails_closed_on_unreadable_directory(tmp_path):
             discover_lockfiles(tmp_path)
     finally:
         blocked.chmod(0o700)
+
+
+def test_duplicate_locked_versions_each_produce_evidence(tmp_path):
+    write_lock(
+        tmp_path / "Cargo.lock",
+        extra_packages='''
+[[package]]
+name = "ring"
+version = "0.16.20"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+''',
+    )
+    registry, catalog = registry_and_catalog()
+
+    evidence = scan_lockfiles(tmp_path, registry, catalog)
+
+    assert sorted(item.crate_version for item in evidence) == ["0.16.20", "0.17.14"]
+
+
+def test_catalog_version_range_must_match_locked_version(tmp_path):
+    write_lock(tmp_path / "Cargo.lock")
+    registry, _catalog = registry_and_catalog()
+    catalog_path = tmp_path / "catalog.toml"
+    catalog_path.write_text(
+        '''
+version = "test"
+
+[[crates]]
+crate = "ring"
+versions = ">=0.18"
+provides = ["x25519"]
+provider_role = "tls-backend"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://example.com/ring"]
+''',
+        encoding="utf-8",
+    )
+    catalog = load_catalog(catalog_path)
+
+    assert scan_lockfiles(tmp_path, registry, catalog) == []

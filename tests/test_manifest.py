@@ -255,3 +255,69 @@ def test_discover_manifests_fails_closed_on_unreadable_directory(tmp_path):
             discover_manifests(tmp_path)
     finally:
         blocked.chmod(0o700)
+
+
+def test_workspace_dependency_templates_are_not_active_dependencies(tmp_path):
+    write_manifest(
+        tmp_path / "Cargo.toml",
+        '''
+[workspace]
+members = ["member"]
+
+[workspace.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+''',
+    )
+    write_manifest(tmp_path / "member" / "Cargo.toml", '[package]\nname = "member"\nversion = "0.1.0"\n')
+
+    assert scan_manifests(tmp_path) == []
+
+
+def test_workspace_inherited_dependency_uses_template_features(tmp_path):
+    write_manifest(
+        tmp_path / "Cargo.toml",
+        '''
+[workspace]
+members = ["member"]
+
+[workspace.dependencies]
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum"] }
+''',
+    )
+    write_manifest(
+        tmp_path / "member" / "Cargo.toml",
+        '''
+[package]
+name = "member"
+version = "0.1.0"
+
+[dependencies]
+rustls.workspace = true
+''',
+    )
+
+    evidence = scan_manifests(tmp_path)
+
+    assert len(evidence) == 1
+    assert evidence[0].manifest_path == "member/Cargo.toml"
+    assert evidence[0].class_name == "Q4"
+
+
+def test_rustls_defaults_before_hybrid_support_do_not_resolve_to_q4(tmp_path):
+    write_manifest(
+        tmp_path / "Cargo.toml",
+        '''
+[package]
+name = "demo"
+version = "0.1.0"
+
+[dependencies]
+rustls = "0.22"
+''',
+    )
+
+    evidence = scan_manifests(tmp_path)
+
+    assert len(evidence) == 1
+    assert evidence[0].class_name == "Q3"
+    assert evidence[0].algorithm == "x25519"

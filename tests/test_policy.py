@@ -160,3 +160,12 @@ signature_lifetime_years = 10
     apply_policy(result, policy, None, None)
 
     assert finding.confidence == "medium"
+
+
+def test_dev_and_build_scope_never_gate_by_default(tmp_path):
+    finding = q2_finding()
+    finding.scope = "dev"
+
+    apply_policy(result_with(finding), policy_path=None, baseline_path=None, as_of=None)
+
+    assert finding.gating is False

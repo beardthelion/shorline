@@ -20,6 +20,7 @@ class ManifestDependency:
     default_features: bool
     scope: str
     line: int
+    workspace_inherited: bool = False
 
 
 @dataclass(frozen=True)
@@ -28,6 +29,7 @@ class Manifest:
     package_name: str | None
     dependencies: dict[str, ManifestDependency]
     workspace: bool = False
+    workspace_dependencies: dict[str, ManifestDependency] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -61,6 +63,8 @@ def _dependency_line(path: Path, name: str, section: str) -> int:
             return number
         elif in_section and stripped.startswith(f"{name}="):
             return number
+        elif in_section and stripped.startswith(f"{name}.workspace"):
+            return number
         elif stripped == "[package]":
             fallback = number
     return fallback
@@ -82,6 +86,7 @@ def _parse_dependency(name: str, value: Any, scope: str, line: int) -> ManifestD
         default_features=bool(value.get("default-features", True)),
         scope=scope,
         line=line,
+        workspace_inherited=bool(value.get("workspace", False)),
     )
 
 
@@ -106,13 +111,20 @@ def parse_manifest(path: Path) -> Manifest:
             dependency = _parse_dependency(name, value, scope, _dependency_line(path, name, toml_section))
             dependencies[dependency.name] = dependency
     workspace = raw.get("workspace", {})
+    workspace_dependencies: dict[str, ManifestDependency] = {}
     if isinstance(workspace, dict):
-        workspace_dependencies = workspace.get("dependencies", {})
-        if isinstance(workspace_dependencies, dict):
-            for name, value in sorted(workspace_dependencies.items()):
+        values = workspace.get("dependencies", {})
+        if isinstance(values, dict):
+            for name, value in sorted(values.items()):
                 dependency = _parse_dependency(name, value, "normal", _dependency_line(path, name, "[workspace.dependencies]"))
-                dependencies.setdefault(dependency.name, dependency)
-    return Manifest(path=path, package_name=package_name, dependencies=dependencies, workspace=bool(workspace))
+                workspace_dependencies[dependency.name] = dependency
+    return Manifest(
+        path=path,
+        package_name=package_name,
+        dependencies=dependencies,
+        workspace=bool(workspace),
+        workspace_dependencies=workspace_dependencies,
+    )
 
 
 def discover_manifests(scan_root: Path) -> list[Path]:
@@ -167,19 +179,71 @@ def load_cargo_metadata(path: Path) -> CargoMetadata:
     return CargoMetadata(features_by_crate=features_by_crate, versions_by_crate=versions_by_crate)
 
 
-def _features_for(dependency: ManifestDependency, metadata: CargoMetadata | None) -> set[str]:
+def _parse_version(value: str | None) -> tuple[int, int, int] | None:
+    if not value:
+        return None
+    cleaned = value.strip().lstrip("^~")
+    if cleaned.startswith((">=", "<=", ">", "<", "=")):
+        cleaned = cleaned.lstrip(">=< ")
+    parts = cleaned.split(".")
+    try:
+        return (
+            int(parts[0]),
+            int(parts[1]) if len(parts) > 1 else 0,
+            int(parts[2].split("-")[0].split("+")[0]) if len(parts) > 2 else 0,
+        )
+    except (ValueError, IndexError):
+        return None
+
+
+def _known_versions(
+    dependency: ManifestDependency,
+    metadata: CargoMetadata | None,
+    locked_versions: dict[str, set[str]] | None,
+) -> set[str]:
+    versions: set[str] = set()
+    if metadata is not None:
+        versions.update(metadata.versions_by_crate.get(dependency.name, set()))
+    if locked_versions is not None:
+        versions.update(locked_versions.get(dependency.name, set()))
+    if not versions and dependency.version_req:
+        parsed = _parse_version(dependency.version_req)
+        if parsed is not None:
+            versions.add(".".join(str(part) for part in parsed))
+    return versions
+
+
+def _rustls_supports_hybrid(
+    dependency: ManifestDependency,
+    metadata: CargoMetadata | None,
+    locked_versions: dict[str, set[str]] | None,
+) -> bool:
+    for version in _known_versions(dependency, metadata, locked_versions):
+        parsed = _parse_version(version)
+        if parsed is not None and parsed >= (0, 23, 0):
+            return True
+    return False
+
+
+def _features_for(
+    dependency: ManifestDependency,
+    metadata: CargoMetadata | None,
+    locked_versions: dict[str, set[str]] | None = None,
+) -> set[str]:
     if metadata is not None and dependency.name in metadata.features_by_crate:
         return set(metadata.features_by_crate[dependency.name])
     features = set(dependency.features)
     if dependency.default_features:
         if dependency.name == "rustls":
-            features.update({"aws_lc_rs", "prefer-post-quantum"})
+            features.add("aws_lc_rs")
+            if _rustls_supports_hybrid(dependency, metadata, locked_versions):
+                features.add("prefer-post-quantum")
         elif dependency.name in {"tokio-rustls", "hyper-rustls"}:
             features.add("aws-lc-rs")
     return features
 
 
-def _classify_rustls_like(crate: str, features: set[str]) -> tuple[str, str, str, list[str]] | None:
+def _classify_rustls_like(features: set[str]) -> tuple[str, str, str, list[str]] | None:
     normalized = {feature.replace("_", "-") for feature in features}
     if "ring" in normalized:
         return ("ring", "Q3", "x25519", ["A7"])
@@ -193,22 +257,22 @@ def _classify_rustls_like(crate: str, features: set[str]) -> tuple[str, str, str
 
 
 def _version_major_minor(version_req: str | None) -> tuple[int, int] | None:
-    if not version_req:
+    parsed = _parse_version(version_req)
+    if parsed is None:
         return None
-    cleaned = version_req.strip().lstrip("^~=<>= ")
-    parts = cleaned.split(".")
-    try:
-        return (int(parts[0]), int(parts[1] if len(parts) > 1 else 0))
-    except (ValueError, IndexError):
-        return None
+    return parsed[:2]
 
 
-def classify_provider(dependency: ManifestDependency, metadata: CargoMetadata | None = None) -> tuple[str, str, str, list[str], str] | None:
-    features = _features_for(dependency, metadata)
+def classify_provider(
+    dependency: ManifestDependency,
+    metadata: CargoMetadata | None = None,
+    locked_versions: dict[str, set[str]] | None = None,
+) -> tuple[str, str, str, list[str], str] | None:
+    features = _features_for(dependency, metadata, locked_versions)
     crate = dependency.name
 
     if crate in {"rustls", "tokio-rustls", "hyper-rustls", "quinn"}:
-        classified = _classify_rustls_like(crate, features)
+        classified = _classify_rustls_like(features)
         if classified is None:
             return None
         provider, class_name, algorithm, agility = classified
@@ -244,15 +308,52 @@ def classify_provider(dependency: ManifestDependency, metadata: CargoMetadata | 
     return None
 
 
-def scan_manifests(scan_root: Path, cargo_metadata_path: Path | None = None) -> list[ProviderEvidence]:
+def _nearest_workspace_root(manifest: Manifest, manifests: list[Manifest]) -> Manifest | None:
+    candidates = [
+        candidate
+        for candidate in manifests
+        if candidate.workspace and candidate.workspace_dependencies and manifest.path.is_relative_to(candidate.path.parent)
+    ]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda candidate: len(candidate.path.parent.parts))
+
+
+def _resolve_workspace_dependency(dependency: ManifestDependency, root: Manifest | None) -> ManifestDependency | None:
+    if not dependency.workspace_inherited:
+        return dependency
+    if root is None:
+        return None
+    template = root.workspace_dependencies.get(dependency.name)
+    if template is None:
+        return None
+    return ManifestDependency(
+        name=dependency.name,
+        version_req=template.version_req,
+        features=sorted(set(template.features) | set(dependency.features)),
+        default_features=template.default_features,
+        scope=dependency.scope,
+        line=dependency.line,
+    )
+
+
+def scan_manifests(
+    scan_root: Path,
+    cargo_metadata_path: Path | None = None,
+    locked_versions: dict[str, set[str]] | None = None,
+) -> list[ProviderEvidence]:
     metadata = load_cargo_metadata(cargo_metadata_path) if cargo_metadata_path else None
     root = scan_root.resolve()
     evidence: list[ProviderEvidence] = []
-    for manifest_path in discover_manifests(root):
-        manifest = parse_manifest(manifest_path)
-        relative = manifest_path.relative_to(root).as_posix()
-        for dependency in sorted(manifest.dependencies.values(), key=lambda item: item.name):
-            classified = classify_provider(dependency, metadata)
+    manifests = [parse_manifest(manifest_path) for manifest_path in discover_manifests(root)]
+    for manifest in manifests:
+        relative = manifest.path.relative_to(root).as_posix()
+        workspace_root = _nearest_workspace_root(manifest, manifests)
+        for declared in sorted(manifest.dependencies.values(), key=lambda item: item.name):
+            dependency = _resolve_workspace_dependency(declared, workspace_root)
+            if dependency is None:
+                continue
+            classified = classify_provider(dependency, metadata, locked_versions)
             if classified is None:
                 continue
             provider, class_name, algorithm, agility, confidence = classified

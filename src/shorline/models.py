@@ -52,6 +52,7 @@ class Finding:
     gating: bool = False
     suppressed: bool = False
     crate: str | None = None
+    scope: str = "normal"
 
     def primary_path(self) -> str:
         return self.locations[0].path if self.locations else ""
@@ -86,6 +87,7 @@ class Finding:
             "note": self.note,
             "gating": self.gating,
             "suppressed": self.suppressed,
+            "scope": self.scope,
         }
 
 
