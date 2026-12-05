@@ -7,14 +7,20 @@ rules:
     pattern-either:
       - pattern: "crypto.createHash('sha256')"
       - pattern: "crypto.createHash(\"sha256\")"
-  - id: shl.js.q1.node_md5_sha1
+  - id: shl.js.q1.node_md5
     languages: [javascript, typescript]
     severity: WARNING
-    message: MD5 or SHA-1 hash is classically weak
-    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5/SHA-1 are classically weak and are not quantum findings}
+    message: MD5 hash is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5 is classically weak and is not a quantum finding}
     pattern-either:
       - pattern: "crypto.createHash('md5')"
       - pattern: "crypto.createHash(\"md5\")"
+  - id: shl.js.q1.node_sha1
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: SHA-1 hash is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: sha1, shl_function: hash, shl_confidence: high, shl_note: SHA-1 is classically weak and is not a quantum finding}
+    pattern-either:
       - pattern: "crypto.createHash('sha1')"
       - pattern: "crypto.createHash(\"sha1\")"
   - id: shl.js.q2.public_encrypt
@@ -23,16 +29,26 @@ rules:
     message: RSA public-key encryption is harvest-now decrypt-later exposed
     metadata: {shl_class: Q2, shl_algorithm: rsa-key-transport, shl_function: pke, shl_confidence: high, shl_agility: [A4], shl_note: RSA encryption is Shor-vulnerable key transport}
     pattern: crypto.publicEncrypt($K, $M)
-  - id: shl.js.q2.ecdh_x25519
+  - id: shl.js.q2.finite_field_dh
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: finite-field Diffie-Hellman key establishment is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: finite-field-dh, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: finite-field Diffie-Hellman key establishment is Shor-vulnerable}
+    pattern: "crypto.diffieHellman($X)"
+  - id: shl.js.q2.x25519
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: X25519 key establishment is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519 key establishment is Shor-vulnerable}
+    pattern-either:
+      - pattern: "subtle.deriveBits({name: 'X25519', ...}, $K, $L)"
+      - pattern: "nacl.box($M, $N, $P, $S)"
+  - id: shl.js.q2.opaque_ecdh
     languages: [javascript, typescript]
     severity: ERROR
     message: elliptic-curve key establishment is harvest-now decrypt-later exposed
-    metadata: {shl_class: Q2, shl_algorithm: finite-field-dh, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: Diffie-Hellman or elliptic-curve key establishment is Shor-vulnerable}
-    pattern-either:
-      - pattern: "crypto.diffieHellman($X)"
-      - pattern: "subtle.deriveBits({name: 'X25519', ...}, $K, $L)"
-      - pattern: "subtle.deriveBits({name: 'ECDH', ...}, $K, $L)"
-      - pattern: "nacl.box($M, $N, $P, $S)"
+    metadata: {shl_class: Q2, shl_algorithm: unresolved-crypto, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: elliptic-curve key establishment is Shor-vulnerable}
+    pattern: "subtle.deriveBits({name: 'ECDH', ...}, $K, $L)"
   - id: shl.js.q6.crypto_sign
     languages: [javascript, typescript]
     severity: WARNING

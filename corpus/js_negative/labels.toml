@@ -4,16 +4,28 @@ rule_id = "shl.js.q0.node_sha256"
 lookalike = """crypto.createHash('sha256')"""
 
 [[forbid]]
-rule_id = "shl.js.q1.node_md5_sha1"
+rule_id = "shl.js.q1.node_md5"
 lookalike = """crypto.createHash('md5')"""
+
+[[forbid]]
+rule_id = "shl.js.q1.node_sha1"
+lookalike = """crypto.createHash('sha1')"""
 
 [[forbid]]
 rule_id = "shl.js.q2.public_encrypt"
 lookalike = """crypto.publicEncrypt($K, $M)"""
 
 [[forbid]]
-rule_id = "shl.js.q2.ecdh_x25519"
+rule_id = "shl.js.q2.finite_field_dh"
 lookalike = """crypto.diffieHellman($X)"""
+
+[[forbid]]
+rule_id = "shl.js.q2.x25519"
+lookalike = """subtle.deriveBits({name: 'X25519', public: pub}, priv, 256)"""
+
+[[forbid]]
+rule_id = "shl.js.q2.opaque_ecdh"
+lookalike = """subtle.deriveBits({name: 'ECDH', public: pub}, priv, 256)"""
 
 [[forbid]]
 rule_id = "shl.js.q6.crypto_sign"
@@ -30,4 +42,3 @@ lookalike = """algorithm: 'RS256'"""
 [[forbid]]
 rule_id = "shl.js.a2.fixed_signature_length"
 lookalike = """sig.length === 64"""
-

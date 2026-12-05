@@ -1,20 +1,50 @@
-
 [[expect]]
 rule_id = "shl.go.q0.sha256_new"
+algorithm = "sha256"
+path = "main.go"
 [[expect]]
-rule_id = "shl.go.q1.md5_sha1_new"
+rule_id = "shl.go.q1.md5_new"
+algorithm = "md5"
+path = "main.go"
+[[expect]]
+rule_id = "shl.go.q1.sha1_new"
+algorithm = "sha1"
+path = "main.go"
 [[expect]]
 rule_id = "shl.go.q2.rsa_encrypt"
+algorithm = "rsa-key-transport"
+path = "main.go"
 [[expect]]
-rule_id = "shl.go.q2.x25519_exchange"
+rule_id = "shl.go.q2.x25519_keygen"
+algorithm = "x25519"
+path = "main.go"
+[[expect]]
+rule_id = "shl.go.q2.opaque_ecdh"
+algorithm = "unresolved-crypto"
+path = "main.go"
 [[expect]]
 rule_id = "shl.go.q3.tls_classical_curves"
+algorithm = "x25519"
+path = "main.go"
 [[expect]]
 rule_id = "shl.go.q4.tls_hybrid_curve"
+algorithm = "x25519mlkem768"
+path = "main.go"
 [[expect]]
-rule_id = "shl.go.q6.signatures"
+rule_id = "shl.go.q6.ed25519_sign"
+algorithm = "ed25519"
+path = "main.go"
+[[expect]]
+rule_id = "shl.go.q6.ecdsa_sign"
+algorithm = "unresolved-crypto"
+path = "main.go"
+[[expect]]
+rule_id = "shl.go.q6.rsa_sign"
+algorithm = "rsa-sign"
+path = "main.go"
 [[expect]]
 rule_id = "shl.go.a1.jwt_fixed_algorithm"
+path = "main.go"
 [[expect]]
 rule_id = "shl.go.q4.provider.crypto/tls"
 class = "Q4"

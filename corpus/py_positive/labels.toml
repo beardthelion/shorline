@@ -1,14 +1,17 @@
-
 [[expect]]
 rule_id = "shl.python.q0.sha256"
 [[expect]]
-rule_id = "shl.python.q1.md5_sha1"
+rule_id = "shl.python.q1.md5"
+[[expect]]
+rule_id = "shl.python.q1.sha1"
 [[expect]]
 rule_id = "shl.python.q2.x25519_exchange"
 [[expect]]
 rule_id = "shl.python.q2.rsa_oaep_encrypt"
 [[expect]]
 rule_id = "shl.python.q6.ed25519_sign"
+[[expect]]
+rule_id = "shl.python.q6.opaque_sign"
 [[expect]]
 rule_id = "shl.python.q6.jwt_encode"
 [[expect]]

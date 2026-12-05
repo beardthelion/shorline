@@ -12,7 +12,7 @@ PURL_TYPE = {"rust": "cargo", "go": "golang", "npm": "npm", "pypi": "pypi"}
 def package_purl(ecosystem: str, name: str, version: str | None) -> str:
     safe = "/" if ecosystem in {"go", "npm"} else ""
     encoded_name = quote(name, safe=safe)
-    if not version:
+    if not version or version == "unknown":
         return f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{encoded_name}"
     return f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{encoded_name}@{quote(version, safe='')}"
 
@@ -142,8 +142,6 @@ def _crypto_component(
         "cryptoProperties": crypto_properties,
         "evidence": {"occurrences": _occurrences(item)},
     }
-    if crate and not is_protocol:
-        component["purl"] = package_purl(ecosystem, crate, version)
     properties = _properties(finding)
     if finding is not None:
         properties.append({"name": "shorline:finding_id", "value": finding.id})

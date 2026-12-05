@@ -25,8 +25,8 @@ require (
 ''')
     mod = parse_go_mod(path)
     assert mod.go_version == "1.24"
-    assert mod.requires["golang.org/x/crypto"] == ("0.35.0", 8)
-    assert mod.requires["github.com/golang-jwt/jwt/v5"] == ("5.2.1", 5)
+    assert mod.requires["golang.org/x/crypto"] == ("v0.35.0", 8)
+    assert mod.requires["github.com/golang-jwt/jwt/v5"] == ("v5.2.1", 5)
 
 
 def test_go_catalog_evidence_and_tls_provider_flip(tmp_path):
@@ -65,3 +65,25 @@ def test_malformed_go_mod_require_fails_closed(tmp_path):
     (tmp_path / "go.mod").write_text("module example.com/x\n\nrequire (\n not-a-module\n)\n")
     with pytest.raises(LockfileParseError, match="malformed require"):
         scan_go_lockfiles(tmp_path, catalog())
+
+
+def test_go_evidence_preserves_canonical_module_version(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/x\n\ngo 1.24\n\nrequire golang.org/x/crypto v0.35.0\n")
+    evidence, providers = scan_go_lockfiles(tmp_path, catalog())
+    assert evidence[0].crate_version == "v0.35.0"
+
+
+def test_go_tls_detection_is_module_scoped_and_excludes_tests(tmp_path):
+    first = tmp_path / "first"
+    second = tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    (first / "go.mod").write_text("module example.com/first\n\ngo 1.24\n")
+    (second / "go.mod").write_text("module example.com/second\n\ngo 1.24\n")
+    (first / "main_test.go").write_text('package first\nimport _ "crypto/tls"\n')
+    evidence, providers = scan_go_lockfiles(tmp_path, catalog())
+    assert providers == []
+    (first / "main.go").write_text('package first\nimport _ "crypto/tls"\n')
+    evidence, providers = scan_go_lockfiles(tmp_path, catalog())
+    assert len(providers) == 1
+    assert providers[0].manifest_path == "first/go.mod"

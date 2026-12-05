@@ -4,13 +4,19 @@ fixed_twin_of = "go_positive"
 rule_id = "shl.go.q0.sha256_new"
 
 [[forbid]]
-rule_id = "shl.go.q1.md5_sha1_new"
+rule_id = "shl.go.q1.md5_new"
+
+[[forbid]]
+rule_id = "shl.go.q1.sha1_new"
 
 [[forbid]]
 rule_id = "shl.go.q2.rsa_encrypt"
 
 [[forbid]]
-rule_id = "shl.go.q2.x25519_exchange"
+rule_id = "shl.go.q2.x25519_keygen"
+
+[[forbid]]
+rule_id = "shl.go.q2.opaque_ecdh"
 
 [[forbid]]
 rule_id = "shl.go.q3.tls_classical_curves"
@@ -19,7 +25,13 @@ rule_id = "shl.go.q3.tls_classical_curves"
 rule_id = "shl.go.q4.tls_hybrid_curve"
 
 [[forbid]]
-rule_id = "shl.go.q6.signatures"
+rule_id = "shl.go.q6.ed25519_sign"
+
+[[forbid]]
+rule_id = "shl.go.q6.ecdsa_sign"
+
+[[forbid]]
+rule_id = "shl.go.q6.rsa_sign"
 
 [[forbid]]
 rule_id = "shl.go.a1.jwt_fixed_algorithm"

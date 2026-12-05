@@ -4,8 +4,12 @@ rule_id = "shl.python.q0.sha256"
 lookalike = """hashlib.sha256(bx)"""
 
 [[forbid]]
-rule_id = "shl.python.q1.md5_sha1"
+rule_id = "shl.python.q1.md5"
 lookalike = """hashlib.md5(bx)"""
+
+[[forbid]]
+rule_id = "shl.python.q1.sha1"
+lookalike = """hashlib.sha1(bx)"""
 
 [[forbid]]
 rule_id = "shl.python.q2.x25519_exchange"
@@ -20,6 +24,10 @@ rule_id = "shl.python.q6.ed25519_sign"
 lookalike = """signing_key.sign(msg)"""
 
 [[forbid]]
+rule_id = "shl.python.q6.opaque_sign"
+lookalike = """key.sign(msg, ec.ECDSA(None))"""
+
+[[forbid]]
 rule_id = "shl.python.q6.jwt_encode"
 lookalike = """jwt.encode(payload, key, algorithm="RS256")"""
 
@@ -30,4 +38,3 @@ lookalike = """algorithms=["RS256"]"""
 [[forbid]]
 rule_id = "shl.python.a2.fixed_signature_length"
 lookalike = """len(sig) == 64"""
-

@@ -1,16 +1,21 @@
-
 [[forbid]]
 rule_id = "shl.go.q0.sha256_new"
 lookalike = """sha256.New()"""
 [[forbid]]
-rule_id = "shl.go.q1.md5_sha1_new"
+rule_id = "shl.go.q1.md5_new"
 lookalike = """md5.New()"""
+[[forbid]]
+rule_id = "shl.go.q1.sha1_new"
+lookalike = """sha1.New()"""
 [[forbid]]
 rule_id = "shl.go.q2.rsa_encrypt"
 lookalike = """rsa.EncryptOAEP($H, $R, $K, $M, $L)"""
 [[forbid]]
-rule_id = "shl.go.q2.x25519_exchange"
+rule_id = "shl.go.q2.x25519_keygen"
 lookalike = """ecdh.X25519().NewPrivateKey($K)"""
+[[forbid]]
+rule_id = "shl.go.q2.opaque_ecdh"
+lookalike = """priv.ECDH(pub)"""
 [[forbid]]
 rule_id = "shl.go.q3.tls_classical_curves"
 lookalike = """tls.Config{CurvePreferences: []tls.CurveID{...}}"""
@@ -18,8 +23,14 @@ lookalike = """tls.Config{CurvePreferences: []tls.CurveID{...}}"""
 rule_id = "shl.go.q4.tls_hybrid_curve"
 lookalike = """tls.Config{CurvePreferences: []tls.CurveID{..., tls.X25519MLKEM768, ...}}"""
 [[forbid]]
-rule_id = "shl.go.q6.signatures"
+rule_id = "shl.go.q6.ed25519_sign"
 lookalike = """ed25519.Sign($K, $M)"""
+[[forbid]]
+rule_id = "shl.go.q6.ecdsa_sign"
+lookalike = """ecdsa.SignASN1($R, $K, $M)"""
+[[forbid]]
+rule_id = "shl.go.q6.rsa_sign"
+lookalike = """rsa.SignPSS($R, $K, $H, $M, $O)"""
 [[forbid]]
 rule_id = "shl.go.a1.jwt_fixed_algorithm"
 lookalike = """jwt.SigningMethodRS256"""

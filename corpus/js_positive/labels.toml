@@ -1,12 +1,17 @@
-
 [[expect]]
 rule_id = "shl.js.q0.node_sha256"
 [[expect]]
-rule_id = "shl.js.q1.node_md5_sha1"
+rule_id = "shl.js.q1.node_md5"
+[[expect]]
+rule_id = "shl.js.q1.node_sha1"
 [[expect]]
 rule_id = "shl.js.q2.public_encrypt"
 [[expect]]
-rule_id = "shl.js.q2.ecdh_x25519"
+rule_id = "shl.js.q2.finite_field_dh"
+[[expect]]
+rule_id = "shl.js.q2.x25519"
+[[expect]]
+rule_id = "shl.js.q2.opaque_ecdh"
 [[expect]]
 rule_id = "shl.js.q6.crypto_sign"
 [[expect]]

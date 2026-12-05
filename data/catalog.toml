@@ -399,7 +399,7 @@ tls-rustls-aws-lc-rs = ["provider:aws-lc-rs"]
 
 # Phase 2 ecosystem entries
 [[crates]]
-package = "golang.org/x/crypto"
+crate = "golang.org/x/crypto"
 ecosystem = "go"
 provides = ["ed25519", "x25519", "sha256", "sha512", "hkdf-sha256", "chacha20poly1305"]
 provider_role = "primitive"
@@ -408,7 +408,7 @@ audit_status = "unknown"
 refs = ["https://pkg.go.dev/golang.org/x/crypto"]
 
 [[crates]]
-package = "github.com/cloudflare/circl"
+crate = "github.com/cloudflare/circl"
 ecosystem = "go"
 provides = ["ml-kem-768", "ml-dsa-65", "ed25519", "x25519"]
 provider_role = "primitive"
@@ -417,7 +417,7 @@ audit_status = "unknown"
 refs = ["https://github.com/cloudflare/circl", "https://pkg.go.dev/github.com/cloudflare/circl"]
 
 [[crates]]
-package = "github.com/golang-jwt/jwt/v5"
+crate = "github.com/golang-jwt/jwt/v5"
 ecosystem = "go"
 provides = ["rsa-sign", "ecdsa-p256", "ed25519", "hmac-sha256"]
 provider_role = "protocol"
@@ -426,7 +426,7 @@ audit_status = "unknown"
 refs = ["https://pkg.go.dev/github.com/golang-jwt/jwt/v5"]
 
 [[crates]]
-package = "github.com/golang-jwt/jwt/v4"
+crate = "github.com/golang-jwt/jwt/v4"
 ecosystem = "go"
 provides = ["rsa-sign", "ecdsa-p256", "ed25519", "hmac-sha256"]
 provider_role = "protocol"
@@ -435,7 +435,7 @@ audit_status = "unknown"
 refs = ["https://pkg.go.dev/github.com/golang-jwt/jwt/v4"]
 
 [[crates]]
-package = "jose"
+crate = "jose"
 ecosystem = "npm"
 provides = ["rsa-sign", "ecdsa-p256", "ed25519"]
 provider_role = "protocol"
@@ -444,7 +444,7 @@ audit_status = "unknown"
 refs = ["https://github.com/panva/jose", "https://www.npmjs.com/package/jose"]
 
 [[crates]]
-package = "jsonwebtoken"
+crate = "jsonwebtoken"
 ecosystem = "npm"
 provides = ["rsa-sign", "ecdsa-p256", "ed25519", "hmac-sha256"]
 provider_role = "protocol"
@@ -453,7 +453,7 @@ audit_status = "unknown"
 refs = ["https://github.com/auth0/node-jsonwebtoken", "https://www.npmjs.com/package/jsonwebtoken"]
 
 [[crates]]
-package = "@noble/curves"
+crate = "@noble/curves"
 ecosystem = "npm"
 provides = ["ed25519", "ecdsa-p256", "x25519"]
 provider_role = "primitive"
@@ -463,7 +463,7 @@ audit_ref = "https://github.com/paulmillr/noble-curves#security"
 refs = ["https://github.com/paulmillr/noble-curves"]
 
 [[crates]]
-package = "@noble/ed25519"
+crate = "@noble/ed25519"
 ecosystem = "npm"
 provides = ["ed25519"]
 provider_role = "primitive"
@@ -473,7 +473,7 @@ audit_ref = "https://github.com/paulmillr/noble-ed25519#security"
 refs = ["https://github.com/paulmillr/noble-ed25519"]
 
 [[crates]]
-package = "@noble/hashes"
+crate = "@noble/hashes"
 ecosystem = "npm"
 provides = ["sha256", "sha384", "sha512", "sha3-256", "blake2b", "blake2s", "hkdf-sha256", "hmac-sha256"]
 provider_role = "primitive"
@@ -482,7 +482,7 @@ audit_status = "unknown"
 refs = ["https://github.com/paulmillr/noble-hashes"]
 
 [[crates]]
-package = "tweetnacl"
+crate = "tweetnacl"
 ecosystem = "npm"
 provides = ["ed25519", "x25519", "xchacha20poly1305"]
 provider_role = "primitive"
@@ -491,7 +491,7 @@ audit_status = "unknown"
 refs = ["https://github.com/dchest/tweetnacl-js"]
 
 [[crates]]
-package = "libsodium-wrappers"
+crate = "libsodium-wrappers"
 ecosystem = "npm"
 provides = ["ed25519", "x25519", "xchacha20poly1305"]
 provider_role = "primitive"
@@ -500,7 +500,7 @@ audit_status = "unknown"
 refs = ["https://github.com/jedisct1/libsodium.js"]
 
 [[crates]]
-package = "node-forge"
+crate = "node-forge"
 ecosystem = "npm"
 provides = ["rsa-sign", "rsa-key-transport", "sha1", "md5", "sha256", "aes-128", "aes-256"]
 provider_role = "primitive"
@@ -509,7 +509,7 @@ audit_status = "unknown"
 refs = ["https://github.com/digitalbazaar/forge"]
 
 [[crates]]
-package = "cryptography"
+crate = "cryptography"
 ecosystem = "pypi"
 provides = ["rsa-sign", "rsa-key-transport", "ecdsa-p256", "ecdsa-p384", "ed25519", "x25519", "sha256", "sha384", "sha512", "aes-128", "aes-256", "chacha20poly1305"]
 provider_role = "primitive"
@@ -518,7 +518,7 @@ audit_status = "unknown"
 refs = ["https://cryptography.io/en/latest/"]
 
 [[crates]]
-package = "pycryptodome"
+crate = "pycryptodome"
 ecosystem = "pypi"
 provides = ["rsa-sign", "rsa-key-transport", "ecdsa-p256", "sha1", "md5", "sha256", "aes-128", "aes-256"]
 provider_role = "primitive"
@@ -527,7 +527,7 @@ audit_status = "unknown"
 refs = ["https://www.pycryptodome.org/"]
 
 [[crates]]
-package = "pynacl"
+crate = "pynacl"
 ecosystem = "pypi"
 provides = ["ed25519", "x25519", "xchacha20poly1305"]
 provider_role = "primitive"
@@ -536,7 +536,7 @@ audit_status = "unknown"
 refs = ["https://pynacl.readthedocs.io/en/stable/"]
 
 [[crates]]
-package = "pyjwt"
+crate = "pyjwt"
 ecosystem = "pypi"
 provides = ["rsa-sign", "ecdsa-p256", "ed25519", "hmac-sha256"]
 provider_role = "protocol"
@@ -545,7 +545,7 @@ audit_status = "unknown"
 refs = ["https://pyjwt.readthedocs.io/en/stable/"]
 
 [[crates]]
-package = "authlib"
+crate = "authlib"
 ecosystem = "pypi"
 provides = ["rsa-sign", "ecdsa-p256", "ed25519", "hmac-sha256"]
 provider_role = "protocol"
@@ -554,7 +554,7 @@ audit_status = "unknown"
 refs = ["https://docs.authlib.org/en/latest/"]
 
 [[crates]]
-package = "ecdsa"
+crate = "ecdsa"
 ecosystem = "pypi"
 provides = ["ecdsa-p256", "ecdsa-secp256k1"]
 provider_role = "primitive"
@@ -563,7 +563,7 @@ audit_status = "unknown"
 refs = ["https://github.com/tlsfuzzer/python-ecdsa"]
 
 [[crates]]
-package = "rsa"
+crate = "rsa"
 ecosystem = "pypi"
 provides = ["rsa-sign", "rsa-key-transport"]
 provider_role = "primitive"

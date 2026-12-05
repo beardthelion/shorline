@@ -5,15 +5,21 @@ rules:
     message: SHA-256 hash inventory
     metadata: {shl_class: Q0, shl_algorithm: sha256, shl_function: hash, shl_confidence: high, shl_note: SHA-256 has Grover-only exposure}
     pattern: hashlib.sha256(...)
-  - id: shl.python.q1.md5_sha1
+  - id: shl.python.q1.md5
     languages: [python]
     severity: WARNING
-    message: MD5 or SHA-1 hash is classically weak
-    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5/SHA-1 are classically weak and are not quantum findings}
+    message: MD5 hash is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5 is classically weak and is not a quantum finding}
     patterns:
-      - pattern-either:
-          - pattern: "hashlib.md5(...)"
-          - pattern: "hashlib.sha1(...)"
+      - pattern: "hashlib.md5(...)"
+      - pattern-not-regex: usedforsecurity\s*=\s*False
+  - id: shl.python.q1.sha1
+    languages: [python]
+    severity: WARNING
+    message: SHA-1 hash is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: sha1, shl_function: hash, shl_confidence: high, shl_note: SHA-1 is classically weak and is not a quantum finding}
+    patterns:
+      - pattern: "hashlib.sha1(...)"
       - pattern-not-regex: usedforsecurity\s*=\s*False
   - id: shl.python.q2.x25519_exchange
     languages: [python]
@@ -45,8 +51,8 @@ rules:
   - id: shl.python.q6.ed25519_sign
     languages: [python]
     severity: WARNING
-    message: classical signature operation is forge-later exposed
-    metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519/ECDSA signatures are Shor-vulnerable}
+    message: Ed25519 signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519 signatures are Shor-vulnerable}
     pattern-either:
       - pattern: "ed25519.Ed25519PrivateKey.sign($K, $M)"
       - patterns:
@@ -55,7 +61,12 @@ rules:
               ...
           - pattern: "$K.sign($M)"
       - pattern: ed25519.Ed25519PrivateKey.generate()
-      - pattern: "$K.sign($M, ec.ECDSA($H))"
+  - id: shl.python.q6.opaque_sign
+    languages: [python]
+    severity: WARNING
+    message: ECDSA signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: ECDSA signatures are Shor-vulnerable}
+    pattern: "$K.sign($M, ec.ECDSA($H))"
   - id: shl.python.q6.jwt_encode
     languages: [python]
     severity: WARNING

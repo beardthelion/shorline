@@ -4,13 +4,22 @@ fixed_twin_of = "js_positive"
 rule_id = "shl.js.q0.node_sha256"
 
 [[forbid]]
-rule_id = "shl.js.q1.node_md5_sha1"
+rule_id = "shl.js.q1.node_md5"
+
+[[forbid]]
+rule_id = "shl.js.q1.node_sha1"
 
 [[forbid]]
 rule_id = "shl.js.q2.public_encrypt"
 
 [[forbid]]
-rule_id = "shl.js.q2.ecdh_x25519"
+rule_id = "shl.js.q2.finite_field_dh"
+
+[[forbid]]
+rule_id = "shl.js.q2.x25519"
+
+[[forbid]]
+rule_id = "shl.js.q2.opaque_ecdh"
 
 [[forbid]]
 rule_id = "shl.js.q6.crypto_sign"

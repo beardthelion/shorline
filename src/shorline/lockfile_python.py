@@ -21,8 +21,13 @@ def _toml(path: Path) -> dict:
         raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
 
 
-def _dev_names(pyproject: Path) -> set[str]:
-    if not pyproject.is_file():
+def _dev_names(pyproject: Path, scan_root: Path) -> set[str]:
+    if not pyproject.is_file() or pyproject.is_symlink():
+        return set()
+    try:
+        if not pyproject.resolve().is_relative_to(scan_root.resolve()):
+            return set()
+    except OSError:
         return set()
     try:
         raw = tomllib.loads(pyproject.read_text(encoding="utf-8"))
@@ -30,9 +35,8 @@ def _dev_names(pyproject: Path) -> set[str]:
         return set()
     names: set[str] = set()
     project = raw.get("project", {}) if isinstance(raw.get("project"), dict) else {}
-    optional = project.get("optional-dependencies", {}) if isinstance(project.get("optional-dependencies"), dict) else {}
     groups = raw.get("dependency-groups", {}) if isinstance(raw.get("dependency-groups"), dict) else {}
-    for values in list(optional.values()) + list(groups.values()):
+    for values in groups.values():
         if not isinstance(values, list):
             continue
         for value in values:
@@ -68,10 +72,11 @@ def scan_python_lockfiles(scan_root: Path, catalog: Catalog) -> list[DependencyE
             except (OSError, UnicodeDecodeError) as exc:
                 raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
             for number, line in enumerate(lines, 1):
-                match = re.match(r"^\s*([A-Za-z0-9_.-]+(?:\[[^\]]+\])?)\s*==\s*([^\s;#]+)", line)
-                if match:
-                    packages[normalize_name(match.group(1))] = (match.group(2), number)
-        dev_names = _dev_names(path.parent / "pyproject.toml")
+                match = re.match(r"^\s*([A-Za-z0-9_.-]+(?:\[[^\]]+\])?)\s*(?:(==)\s*([^\s;#]+))?(?=\s*(?:[#;@<>=!~]|$))", line)
+                if match and not line.lstrip().startswith(("-", "#")):
+                    pinned = match.group(3) if match.group(2) else "unknown"
+                    packages[normalize_name(match.group(1))] = (pinned, number)
+        dev_names = _dev_names(path.parent / "pyproject.toml", root)
         for name, (version, line) in sorted(packages.items()):
             entry = next((item for item in catalog.entries.values() if item.ecosystem == "pypi" and normalize_name(item.crate) == name), None)
             if entry is None or entry.ecosystem != "pypi" or not catalog_version_matches(entry.versions, version):

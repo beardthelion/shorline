@@ -8,6 +8,7 @@ from shorline.catalog import Catalog
 from shorline.discovery import discover_named_files
 from shorline.lockfile import DependencyEvidence, LockfileParseError, catalog_version_matches
 from shorline.manifest import ProviderEvidence
+from shorline.test_scope import is_test_path
 from shorline.versions import parse_version
 
 
@@ -19,7 +20,7 @@ class GoModule:
     requires: dict[str, tuple[str, int]]
 
 
-_REQUIRE = re.compile(r"^\s*([A-Za-z0-9_.~+/\-]+)\s+v?([0-9][^\s]*)\s*(?://.*)?$")
+_REQUIRE = re.compile(r"^\s*([A-Za-z0-9_.~+/\-]+)\s+(v[0-9][^\s]*)\s*(?://.*)?$")
 
 
 def parse_go_mod(path: Path) -> GoModule:
@@ -64,13 +65,17 @@ def parse_go_sum(path: Path) -> dict[str, tuple[str, int]]:
         if len(parts) != 3 or not parts[1].startswith("v"):
             raise LockfileParseError(f"cannot parse {path}: malformed module checksum at line {number}")
         name, version = parts[0], parts[1].removesuffix("/go.mod")
-        versions.setdefault(name, (version.lstrip("v"), number))
+        versions.setdefault(name, (version, number))
     return versions
 
 
-def _go_tls_used(root: Path) -> bool:
-    for path in sorted(root.rglob("*.go")):
+def _go_tls_used(module_root: Path, nested_module_roots: set[Path]) -> bool:
+    for path in sorted(module_root.rglob("*.go")):
         if any(part in {".git", "vendor"} for part in path.parts) or path.is_symlink():
+            continue
+        if any(nested != module_root and nested in path.parents for nested in nested_module_roots):
+            continue
+        if is_test_path(path.relative_to(module_root).as_posix()):
             continue
         try:
             for line in path.read_text(encoding="utf-8").splitlines():
@@ -89,7 +94,7 @@ def scan_go_lockfiles(scan_root: Path, catalog: Catalog) -> tuple[list[Dependenc
         modules = discover_named_files(root, {"go.mod", "go.sum"}, ignored={".git", "vendor"})
     except ValueError as exc:
         raise LockfileParseError(str(exc)) from exc
-    tls_used = _go_tls_used(root)
+    module_roots = {path.parent for path in modules if path.name == "go.mod"}
     seen: set[tuple[str, str]] = set()
     for path in modules:
         if path.name == "go.sum":
@@ -118,6 +123,7 @@ def scan_go_lockfiles(scan_root: Path, catalog: Catalog) -> tuple[list[Dependenc
                 capabilities=sorted(entry.provides),
                 ecosystem="go",
             ))
+        tls_used = path.name == "go.mod" and _go_tls_used(path.parent, module_roots)
         if tls_used and path.name == "go.mod" and go_version:
             parsed = parse_version(go_version)
             if parsed is not None:

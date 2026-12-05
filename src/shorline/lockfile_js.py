@@ -20,6 +20,14 @@ def _read_json(path: Path) -> dict:
     return raw
 
 
+def _line_for_key(lines: list[str], key: str, *, json_key: bool) -> int:
+    needle = json.dumps(key) if json_key else key
+    for number, line in enumerate(lines, 1):
+        if needle in line:
+            return number
+    return 1
+
+
 def _package_dev_scopes(root: Path) -> dict[str, str]:
     scopes: dict[str, str] = {}
     for path in discover_named_files(root, {"package.json"}, ignored={".git", "node_modules"}):
@@ -44,21 +52,30 @@ def scan_js_lockfiles(scan_root: Path, catalog: Catalog) -> list[DependencyEvide
     evidence: list[DependencyEvidence] = []
     for path in paths:
         relative = path.relative_to(root).as_posix()
-        packages: dict[str, tuple[str, int]] = {}
+        try:
+            lock_lines = path.read_text(encoding="utf-8").splitlines()
+        except (OSError, UnicodeDecodeError) as exc:
+            raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
+        package_instances: dict[str, tuple[str, str, int, str]] = {}
         if path.name == "package-lock.json":
             raw = _read_json(path)
             values = raw.get("packages")
             if not isinstance(values, dict):
                 raise LockfileParseError(f"cannot parse {path}: packages must be an object")
             for key, item in values.items():
-                if not key.startswith("node_modules/") or not isinstance(item, dict):
+                if not isinstance(item, dict):
                     continue
-                name = key[len("node_modules/"):]
-                if "/node_modules/" in name:
-                    name = name.rsplit("/node_modules/", 1)[1]
+                if key.startswith("node_modules/"):
+                    name_start = len("node_modules/")
+                elif "/node_modules/" in key:
+                    name_start = key.rfind("/node_modules/") + len("/node_modules/")
+                else:
+                    continue
+                name = key[name_start:]
                 version = item.get("version")
-                if isinstance(version, str):
-                    packages[name] = (version, 1)
+                if isinstance(version, str) and name:
+                    line = _line_for_key(lock_lines, key, json_key=True)
+                    package_instances[key] = (name, version, line, key)
         else:
             try:
                 raw = yaml.safe_load(path.read_text(encoding="utf-8"))
@@ -77,12 +94,16 @@ def scan_js_lockfiles(scan_root: Path, catalog: Catalog) -> list[DependencyEvide
                     continue
                 name, _, version = text.rpartition("@")
                 if name and version:
-                    packages[name] = (version, 1)
-        for name, (version, line) in sorted(packages.items()):
+                    line = _line_for_key(lock_lines, str(key), json_key=False)
+                    package_instances[str(key)] = (name, version, line, "")
+        for _instance_key, (name, version, line, lock_key) in sorted(package_instances.items()):
             entry = catalog.lookup(name, "npm")
             if entry is None or entry.ecosystem != "npm" or not catalog_version_matches(entry.versions, version):
                 continue
             base = str(Path(relative).parent)
+            workspace = lock_key.split("/node_modules/", 1)[0] if lock_key and "/node_modules/" in lock_key else ""
+            if workspace:
+                base = str(Path(base) / workspace)
             key = ("" if base == "." else base + "/") + name
             evidence.append(DependencyEvidence(
                 crate_name=name,

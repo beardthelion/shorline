@@ -219,6 +219,15 @@ def test_cbom_does_not_merge_incompatible_findings_for_one_algorithm():
     assert {prop["value"] for asset in assets for prop in asset.get("properties", []) if prop["name"] == "shorline:severity"} == {"high", "low"}
 
 
+def test_cbom_crypto_assets_do_not_carry_library_purls():
+    instance = json.loads(render_cbom(sample_result()))
+    assets = [component for component in instance["components"] if component["type"] == "cryptographic-asset"]
+    assert assets
+    assert all("purl" not in asset for asset in assets)
+    library = next(component for component in instance["components"] if component["type"] == "library")
+    assert library["purl"] == "pkg:cargo/crypto_box@0.10.0"
+
+
 def test_cbom_uses_ecosystem_purls():
     result = sample_result()
     result.inventory[0].ecosystem = "npm"
@@ -247,3 +256,23 @@ def test_cbom_encodes_scoped_npm_purl():
     instance = json.loads(render_cbom(result))
     library = next(component for component in instance["components"] if component["type"] == "library")
     assert library["purl"] == "pkg:npm/%40noble/curves@0.10.0"
+
+
+def test_go_purl_preserves_canonical_v_version():
+    result = sample_result()
+    result.inventory[0].ecosystem = "go"
+    result.inventory[0].crate = "golang.org/x/crypto"
+    result.inventory[0].version = "v0.35.0"
+    instance = json.loads(render_cbom(result))
+    library = next(component for component in instance["components"] if component["type"] == "library")
+    assert library["purl"] == "pkg:golang/golang.org/x/crypto@v0.35.0"
+
+
+def test_unknown_versions_render_unversioned_purls():
+    result = sample_result()
+    result.inventory[0].ecosystem = "pypi"
+    result.inventory[0].crate = "cryptography"
+    result.inventory[0].version = "unknown"
+    instance = json.loads(render_cbom(result))
+    library = next(component for component in instance["components"] if component["type"] == "library")
+    assert library["purl"] == "pkg:pypi/cryptography"

@@ -7,14 +7,18 @@ rules:
     pattern-either:
       - pattern: "sha256.New()"
       - pattern: "sha256.Sum256($X)"
-  - id: shl.go.q1.md5_sha1_new
+  - id: shl.go.q1.md5_new
     languages: [go]
     severity: WARNING
-    message: MD5 or SHA-1 constructor is classically weak
-    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5/SHA-1 are classically weak and are not quantum findings}
-    pattern-either:
-      - pattern: "md5.New()"
-      - pattern: "sha1.New()"
+    message: MD5 constructor is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5 is classically weak and is not a quantum finding}
+    pattern: "md5.New()"
+  - id: shl.go.q1.sha1_new
+    languages: [go]
+    severity: WARNING
+    message: SHA-1 constructor is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: sha1, shl_function: hash, shl_confidence: high, shl_note: SHA-1 is classically weak and is not a quantum finding}
+    pattern: "sha1.New()"
   - id: shl.go.q2.rsa_encrypt
     languages: [go]
     severity: ERROR
@@ -23,14 +27,18 @@ rules:
     pattern-either:
       - pattern: "rsa.EncryptOAEP($H, $R, $K, $M, $L)"
       - pattern: "rsa.EncryptPKCS1v15($R, $K, $M)"
-  - id: shl.go.q2.x25519_exchange
+  - id: shl.go.q2.x25519_keygen
     languages: [go]
     severity: ERROR
     message: X25519 key establishment is harvest-now decrypt-later exposed
     metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519 key establishment is Shor-vulnerable}
-    pattern-either:
-      - pattern: "$X.ECDH($P)"
-      - pattern: "ecdh.X25519().NewPrivateKey($K)"
+    pattern: "ecdh.X25519().NewPrivateKey($K)"
+  - id: shl.go.q2.opaque_ecdh
+    languages: [go]
+    severity: ERROR
+    message: elliptic-curve key establishment is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: unresolved-crypto, shl_function: key-establishment, shl_confidence: medium, shl_agility: [A4], shl_note: opaque ECDH use is Shor-vulnerable when it names a classical curve}
+    pattern: "$X.ECDH($P)"
   - id: shl.go.q3.tls_classical_curves
     languages: [go]
     severity: WARNING
@@ -45,14 +53,24 @@ rules:
     message: TLS configuration explicitly enables X25519MLKEM768
     metadata: {shl_class: Q4, shl_algorithm: x25519mlkem768, shl_function: key-establishment, shl_confidence: high, shl_note: TLS configuration explicitly includes hybrid X25519MLKEM768}
     pattern: "tls.Config{CurvePreferences: []tls.CurveID{..., tls.X25519MLKEM768, ...}}"
-  - id: shl.go.q6.signatures
+  - id: shl.go.q6.ed25519_sign
     languages: [go]
     severity: WARNING
-    message: classical signature operation is forge-later exposed
-    metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519/ECDSA/RSA signatures are Shor-vulnerable}
+    message: Ed25519 signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519 signatures are Shor-vulnerable}
+    pattern: "ed25519.Sign($K, $M)"
+  - id: shl.go.q6.ecdsa_sign
+    languages: [go]
+    severity: WARNING
+    message: ECDSA signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: ECDSA signatures are Shor-vulnerable}
+    pattern: "ecdsa.SignASN1($R, $K, $M)"
+  - id: shl.go.q6.rsa_sign
+    languages: [go]
+    severity: WARNING
+    message: RSA signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: rsa-sign, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: RSA signatures are Shor-vulnerable}
     pattern-either:
-      - pattern: "ed25519.Sign($K, $M)"
-      - pattern: "ecdsa.SignASN1($R, $K, $M)"
       - pattern: "rsa.SignPSS($R, $K, $H, $M, $O)"
       - pattern: "rsa.SignPKCS1v15($R, $K, $H, $M)"
   - id: shl.go.a1.jwt_fixed_algorithm

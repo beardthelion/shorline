@@ -7,6 +7,8 @@ def parse_version(value: str | None) -> tuple[int, int, int] | None:
     cleaned = value.strip().lstrip("^~")
     if cleaned.startswith((">=", "<=", ">", "<", "=")):
         cleaned = cleaned.lstrip(">=< ")
+    if len(cleaned) > 1 and cleaned[0] in {"v", "V"} and cleaned[1].isdigit():
+        cleaned = cleaned[1:]
     parts = cleaned.split(".")
     try:
         return (

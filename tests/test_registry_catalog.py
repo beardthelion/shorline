@@ -149,7 +149,6 @@ def test_every_catalog_entry_has_a_lockfile_fixture():
             assert f"{entry.crate}==" in requirements
 
 
-
 def test_catalog_entries_are_ecosystem_scoped():
     catalog = load_catalog(ROOT / "data" / "catalog.toml")
     assert catalog.lookup("rustls", "rust") is not None
@@ -159,3 +158,20 @@ def test_catalog_entries_are_ecosystem_scoped():
     assert ("rust", "jsonwebtoken") in catalog.entries
     assert ("npm", "jsonwebtoken") in catalog.entries
     assert catalog.entries["rustls"].ecosystem == "rust"
+
+
+def test_catalog_package_alias_remains_accepted_for_overrides(tmp_path):
+    path = tmp_path / "catalog.toml"
+    path.write_text('''version = "0.1.0"
+
+[[crates]]
+package = "jose"
+ecosystem = "npm"
+provides = ["ed25519"]
+provider_role = "protocol"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://example.com/jose"]
+''')
+    catalog = load_catalog(path)
+    assert catalog.lookup("jose", "npm").crate == "jose"
