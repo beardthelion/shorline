@@ -1,0 +1,34 @@
+rules:
+  - id: shl.rust.q3.ring_provider_install
+    languages: [rust]
+    severity: WARNING
+    message: ring TLS provider is installed explicitly
+    metadata:
+      shl_class: Q3
+      shl_algorithm: x25519
+      shl_function: key-establishment
+      shl_agility: A7
+      shl_confidence: high
+      shl_crate: rustls
+      shl_source: D4
+      shl_note: explicit ring provider installation selects classical-only key exchange
+    pattern-either:
+      - pattern: ring::default_provider().install_default()
+      - pattern: rustls::crypto::ring::default_provider().install_default()
+
+  - id: shl.rust.q3.aws_lc_provider_without_pq_preference
+    languages: [rust]
+    severity: WARNING
+    message: aws-lc-rs TLS provider installation requires feature cross-check
+    metadata:
+      shl_class: Q3
+      shl_algorithm: x25519
+      shl_function: key-establishment
+      shl_agility: A7
+      shl_confidence: medium
+      shl_crate: rustls
+      shl_source: D4
+      shl_note: aws-lc-rs provider installation is classical unless the post-quantum preference feature is enabled
+    pattern-either:
+      - pattern: aws_lc_rs::default_provider().install_default()
+      - pattern: rustls::crypto::aws_lc_rs::default_provider().install_default()

@@ -5,11 +5,13 @@ from pathlib import Path
 
 from shorline import TAXONOMY_VERSION, __version__
 from shorline.catalog import Catalog, CatalogValidationError, load_catalog
+from shorline.classifier import attach_dependency_evidence, deduplicate_findings, finding_from_match
 from shorline.ids import stable_finding_id
 from shorline.lockfile import DependencyEvidence, LockfileParseError, scan_lockfiles
 from shorline.manifest import ManifestParseError, ProviderEvidence, scan_manifests
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
 from shorline.registry import Registry, RegistryValidationError, load_registry
+from shorline.semgrep_runner import SemgrepExecutionError, run_semgrep
 
 
 class OperationalError(Exception):
@@ -108,12 +110,20 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     try:
         dependency_evidence = scan_lockfiles(scan_root.resolve(), registry, catalog)
         provider_evidence = scan_manifests(scan_root.resolve(), cargo_metadata_path=cargo_metadata_path)
-    except (LockfileParseError, ManifestParseError) as exc:
+        semgrep_matches = run_semgrep(scan_root.resolve(), repository_root() / "rules" / "rust")
+    except (LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
+
+    semgrep_findings = [finding_from_match(match, registry) for match in semgrep_matches]
+    attach_dependency_evidence(semgrep_findings, dependency_evidence)
 
     findings: list[Finding] = []
     inventory: list[InventoryItem] = []
     concrete_dependency_crates = {item.crate_name for item in provider_evidence}
+    for match in semgrep_matches:
+        crate = match.metadata.get("shl_crate")
+        if isinstance(crate, str) and crate:
+            concrete_dependency_crates.add(crate)
     for item in dependency_evidence:
         if item.crate_name in concrete_dependency_crates:
             continue
@@ -140,6 +150,17 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
                 crate=item.crate_name,
             )
         )
+
+    for finding in semgrep_findings:
+        inventory.append(
+            InventoryItem(
+                algorithm=finding.algorithm,
+                function=finding.function,
+                locations=finding.locations,
+            )
+        )
+    findings.extend(semgrep_findings)
+    findings = deduplicate_findings(findings)
 
     return ScanResult(
         versions={

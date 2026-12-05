@@ -73,3 +73,22 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
     assert finding["agility"] == ["A7"]
     assert finding["evidence"][0]["source"] == "D2"
     assert finding["locations"][0]["path"] == "Cargo.toml"
+
+
+def test_scan_reports_sha1_source_usage(tmp_path, capsys):
+    src = tmp_path / "src"
+    src.mkdir()
+    (src / "lib.rs").write_text(
+        "pub fn object_id() {\n    let mut digest = sha1::Sha1::new();\n}\n",
+        encoding="utf-8",
+    )
+
+    rc = main(["scan", str(tmp_path), "--json"])
+
+    assert rc == 0
+    output = json.loads(capsys.readouterr().out)
+    finding = next(item for item in output["findings"] if item["class"] == "Q1")
+    assert finding["algorithm"] == "sha1"
+    assert finding["confidence"] == "high"
+    assert finding["evidence"][0]["source"] == "D3"
+    assert finding["locations"][0]["path"] == "src/lib.rs"

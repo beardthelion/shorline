@@ -1,0 +1,30 @@
+rules:
+  - id: shl.rust.q1.sha1_constructor
+    languages: [rust]
+    severity: WARNING
+    message: SHA-1 constructor is a classically weak hash
+    metadata:
+      shl_class: Q1
+      shl_algorithm: sha1
+      shl_function: hash
+      shl_confidence: high
+      shl_crate: sha1
+      shl_note: SHA-1 is classically weak, not a quantum finding
+    pattern-either:
+      - pattern: sha1::Sha1::new()
+      - pattern: Sha1::new()
+
+  - id: shl.rust.q1.md5_constructor
+    languages: [rust]
+    severity: WARNING
+    message: MD5 constructor is a classically weak hash
+    metadata:
+      shl_class: Q1
+      shl_algorithm: md5
+      shl_function: hash
+      shl_confidence: high
+      shl_crate: md-5
+      shl_note: MD5 is classically weak, not a quantum finding
+    pattern-either:
+      - pattern: md5::Md5::new()
+      - pattern: Md5::new()

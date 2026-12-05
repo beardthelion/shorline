@@ -1,0 +1,27 @@
+rules:
+  - id: shl.rust.a5.public_concrete_ed25519_key
+    languages: [rust]
+    severity: WARNING
+    message: public API exposes a concrete Ed25519 key type
+    metadata:
+      shl_class: Q10
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_agility: A5
+      shl_confidence: high
+      shl_crate: ed25519-dalek
+      shl_note: public API exposes ed25519-dalek concrete key types, forcing downstream breaking changes for migration
+    pattern-regex: 'pub\s+(fn|struct|type|enum)\s+[^\n]{0,200}(ed25519_dalek::)?(SigningKey|VerifyingKey|Keypair)'
+
+  - id: shl.rust.a6.single_signature_container
+    languages: [rust]
+    severity: WARNING
+    message: signed container appears to hold exactly one signature
+    metadata:
+      shl_class: Q10
+      shl_algorithm: unresolved-crypto
+      shl_function: signature
+      shl_agility: A6
+      shl_confidence: low
+      shl_note: single-signature container leaves no slot for dual signing during migration
+    pattern-regex: '(?s)struct\s+\w*(Signed|Receipt|Certificate|Attestation)\w*\s*\{[^}]*signature\s*:\s*(Vec<u8>|\[u8;\s*64\]|String)'
