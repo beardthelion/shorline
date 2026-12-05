@@ -4,6 +4,7 @@ var examples = []string{
  "md5.New()",
  "rsa.EncryptOAEP($H, $R, $K, $M, $L)",
  "ecdh.X25519().NewPrivateKey($K)",
+ "priv.ECDH(pub)",
  "tls.Config{CurvePreferences: []tls.CurveID{...}}",
  "tls.Config{CurvePreferences: []tls.CurveID{..., tls.X25519MLKEM768, ...}}",
  "ed25519.Sign($K, $M)",

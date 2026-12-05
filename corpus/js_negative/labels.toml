@@ -25,9 +25,9 @@ lookalike = """jwt.sign($P, $K, {expiresIn: $E, ...})"""
 
 [[forbid]]
 rule_id = "shl.js.a1.jwt_fixed_algorithm"
-lookalike = """alg:: 'RS256'"""
+lookalike = """algorithm: 'RS256'"""
 
 [[forbid]]
 rule_id = "shl.js.a2.fixed_signature_length"
-lookalike = """sig.length == = 64"""
+lookalike = """sig.length === 64"""
 

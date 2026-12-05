@@ -22,6 +22,16 @@ rules:
     metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519 key establishment is Shor-vulnerable}
     pattern-either:
       - pattern: "x25519.X25519PrivateKey.exchange($P, $K)"
+      - patterns:
+          - pattern-inside: |
+              $P = x25519.X25519PrivateKey.generate()
+              ...
+          - pattern: "$P.exchange($K)"
+      - patterns:
+          - pattern-inside: |
+              $P = x25519.X25519PrivateKey.from_private_bytes($B)
+              ...
+          - pattern: "$P.exchange($K)"
       - pattern: x25519.X25519PrivateKey.generate()
       - pattern: x25519.X25519PrivateKey.from_private_bytes($K)
       - pattern: "nacl.public.Box($A, $B)"
@@ -39,6 +49,11 @@ rules:
     metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519/ECDSA signatures are Shor-vulnerable}
     pattern-either:
       - pattern: "ed25519.Ed25519PrivateKey.sign($K, $M)"
+      - patterns:
+          - pattern-inside: |
+              $K = ed25519.Ed25519PrivateKey.generate()
+              ...
+          - pattern: "$K.sign($M)"
       - pattern: ed25519.Ed25519PrivateKey.generate()
       - pattern: "$K.sign($M, ec.ECDSA($H))"
   - id: shl.python.q6.jwt_encode
@@ -46,16 +61,27 @@ rules:
     severity: WARNING
     message: JWT encoding uses a classical signature algorithm
     metadata: {shl_class: Q6, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT signatures are Shor-vulnerable}
-    pattern-regex: jwt\.encode\s*\([^\n]*algorithm\s*=\s*['"](?:RS256|ES256|EdDSA)['"]
+    pattern-either:
+      - pattern: jwt.encode(..., algorithm="RS256", ...)
+      - pattern: jwt.encode(..., algorithm="ES256", ...)
+      - pattern: jwt.encode(..., algorithm="EdDSA", ...)
   - id: shl.python.a1.jwt_fixed_algorithm
     languages: [python]
     severity: WARNING
-    message: JWT verification allowlist is hardcoded to classical algorithms
-    metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT verification names fixed classical algorithms}
-    pattern-regex: algorithms\s*=\s*\[\s*['"](?:RS256|ES256|EdDSA)['"]\s*\]
+    message: JWT algorithm configuration is hardcoded to classical algorithms
+    metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT configuration names fixed classical algorithms}
+    pattern-either:
+      - pattern: jwt.encode(..., algorithm="RS256", ...)
+      - pattern: jwt.encode(..., algorithm="ES256", ...)
+      - pattern: jwt.encode(..., algorithm="EdDSA", ...)
+      - pattern: jwt.decode(..., algorithms=[..., "RS256", ...], ...)
+      - pattern: jwt.decode(..., algorithms=[..., "ES256", ...], ...)
+      - pattern: jwt.decode(..., algorithms=[..., "EdDSA", ...], ...)
   - id: shl.python.a2.fixed_signature_length
     languages: [python]
     severity: WARNING
     message: fixed 64-byte signature length weakens algorithm agility
     metadata: {shl_class: A2, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A2], shl_note: fixed signature length assumes Ed25519-shaped signatures}
-    pattern-regex: len\s*\(\s*(?:sig|signature)\s*\)\s*==\s*64
+    pattern-either:
+      - pattern: len(sig) == 64
+      - pattern: len(signature) == 64

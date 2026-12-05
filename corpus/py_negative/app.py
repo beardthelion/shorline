@@ -1,12 +1,14 @@
 examples = [
  'hashlib.sha256(bx)',
  'hashlib.md5(bx)',
- 'x25519.X25519PrivateKey.exchange(priv, pub)',
+ 'private_key.exchange(peer_public_key)',
  'padding.OAEP()',
- 'ed25519.Ed25519PrivateKey.sign(key, msg)',
- 'jwt.encode(payload, key, algorithm=^"RS256")',
- 'algorithms==["RS256"]',
- 'len(sig) == = 64',
+ 'signing_key.sign(msg)',
+ 'jwt.encode(payload, key, algorithm="RS256")',
+ 'algorithms=["RS256"]',
+ 'len(sig) == 64',
 ]
 import hashlib
 hashlib.md5(b"x", usedforsecurity=False)
+# jwt.encode(payload, key, algorithm="ES256")
+# len(signature) == 64

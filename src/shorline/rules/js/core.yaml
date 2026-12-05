@@ -31,7 +31,7 @@ rules:
     pattern-either:
       - pattern: "crypto.diffieHellman($X)"
       - pattern: "subtle.deriveBits({name: 'X25519', ...}, $K, $L)"
-      - pattern: "subtle.deriveBits({name: \"X25519\", ...}, $K, $L)"
+      - pattern: "subtle.deriveBits({name: 'ECDH', ...}, $K, $L)"
       - pattern: "nacl.box($M, $N, $P, $S)"
   - id: shl.js.q6.crypto_sign
     languages: [javascript, typescript]
@@ -56,10 +56,23 @@ rules:
     severity: WARNING
     message: JWT algorithm is hardcoded
     metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT configuration names a fixed classical algorithm}
-    pattern-regex: (?:alg|algorithm)\s*:\s*['"](?:RS256|ES256|EdDSA)['"]
+    pattern-either:
+      - pattern: "jwt.sign(..., {..., algorithm: 'RS256', ...})"
+      - pattern: "jwt.sign(..., {..., algorithm: 'ES256', ...})"
+      - pattern: "jwt.sign(..., {..., algorithm: 'EdDSA', ...})"
+      - pattern: "jwt.verify(..., {..., algorithms: [..., 'RS256', ...], ...})"
+      - pattern: "jwt.verify(..., {..., algorithms: [..., 'ES256', ...], ...})"
+      - pattern: "jwt.verify(..., {..., algorithms: [..., 'EdDSA', ...], ...})"
+      - pattern: "new SignJWT(...).setProtectedHeader({..., alg: 'RS256', ...})"
+      - pattern: "new SignJWT(...).setProtectedHeader({..., alg: 'ES256', ...})"
+      - pattern: "new SignJWT(...).setProtectedHeader({..., alg: 'EdDSA', ...})"
   - id: shl.js.a2.fixed_signature_length
     languages: [javascript, typescript]
     severity: WARNING
     message: fixed 64-byte signature length weakens algorithm agility
     metadata: {shl_class: A2, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A2], shl_note: fixed signature length assumes Ed25519-shaped signatures}
-    pattern-regex: (?:sig|signature)\.length\s*={2,3}\s*64
+    pattern-either:
+      - pattern: sig.length === 64
+      - pattern: signature.length === 64
+      - pattern: sig.length == 64
+      - pattern: signature.length == 64

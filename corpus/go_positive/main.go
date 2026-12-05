@@ -13,6 +13,7 @@ func f() {
  _ = md5.New()
  _, _ = rsa.EncryptOAEP(nil, nil, nil, nil, nil)
  _, _ = ecdh.X25519().NewPrivateKey(nil)
+ _, _ = priv.ECDH(pub)
  _ = tls.Config{CurvePreferences: []tls.CurveID{tls.X25519}}
  _ = tls.Config{CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}
  _ = ed25519.Sign(nil, nil)
