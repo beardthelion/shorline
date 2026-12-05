@@ -82,7 +82,11 @@ def _occurrences(item: InventoryItem) -> list[dict[str, object]]:
 
 
 def _inventory_matches(item: InventoryItem, finding: Finding) -> bool:
-    return item.algorithm == finding.algorithm and any(
+    if item.algorithm != finding.algorithm:
+        return False
+    if not item.locations and not finding.locations:
+        return True
+    return any(
         item_location.path == location.path and item_location.line == location.line
         for item_location in item.locations
         for location in finding.locations
@@ -145,6 +149,8 @@ def _crypto_component(
     properties = _properties(finding)
     if finding is not None:
         properties.append({"name": "shorline:finding_id", "value": finding.id})
+        if finding.bom_ref is not None:
+            properties.append({"name": "shorline:imported_bom_ref", "value": finding.bom_ref})
         properties.sort(key=lambda item: item["name"])
     if finding is not None and finding.cbom_properties:
         existing = {(item["name"], item["value"]) for item in properties}
@@ -161,12 +167,28 @@ def _crypto_component(
 
 def render_cbom(result: ScanResult) -> str:
     components: list[dict[str, object]] = []
+    used_bom_refs: set[str] = set()
+
+    def unique_bom_ref(base: str, disambiguator: str) -> str:
+        candidate = base
+        if candidate in used_bom_refs:
+            candidate = f"{base}:{disambiguator}"
+        suffix = 2
+        while candidate in used_bom_refs:
+            candidate = f"{base}:{disambiguator}:{suffix}"
+            suffix += 1
+        used_bom_refs.add(candidate)
+        return candidate
+
     grouped_libraries: dict[tuple[str, str | None, str], list[InventoryItem]] = defaultdict(list)
     for item in result.inventory:
         if item.crate is not None:
             grouped_libraries[(item.crate, item.version, item.ecosystem)].append(item)
     for (crate, version, ecosystem), items in sorted(grouped_libraries.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2])):
-        bom_ref = f"library:{crate}:{version or 'unknown'}" if ecosystem == "rust" else f"library:{ecosystem}:{crate}:{version or 'unknown'}"
+        bom_ref = unique_bom_ref(
+            f"library:{crate}:{version or 'unknown'}" if ecosystem == "rust" else f"library:{ecosystem}:{crate}:{version or 'unknown'}",
+            f"{ecosystem}:{crate}",
+        )
         locations = []
         seen_locations = set()
         for item in items:
@@ -189,13 +211,13 @@ def render_cbom(result: ScanResult) -> str:
 
     consumed_inventory: set[int] = set()
     for finding in sorted(result.findings, key=lambda item: item.sort_key()):
-        inventory_index = next(
-            (index for index, item in enumerate(result.inventory) if index not in consumed_inventory and _inventory_matches(item, finding)),
-            None,
-        )
-        inventory = result.inventory[inventory_index] if inventory_index is not None else None
-        if inventory_index is not None:
-            consumed_inventory.add(inventory_index)
+        inventory_indices = [
+            index
+            for index, item in enumerate(result.inventory)
+            if index not in consumed_inventory and _inventory_matches(item, finding)
+        ]
+        inventory = result.inventory[inventory_indices[0]] if inventory_indices else None
+        consumed_inventory.update(inventory_indices)
         crate = finding.crate or (inventory.crate if inventory else None)
         version = inventory.version if inventory else None
         components.append(
@@ -208,7 +230,7 @@ def render_cbom(result: ScanResult) -> str:
                 ecosystem=finding.ecosystem if finding else "rust",
                 finding=finding,
                 registry_entries=result.registry_entries,
-                bom_ref=finding.bom_ref or f"crypto:{finding.id}",
+                bom_ref=unique_bom_ref(finding.bom_ref or f"crypto:{finding.id}", finding.id),
             )
         )
 
@@ -232,7 +254,10 @@ def render_cbom(result: ScanResult) -> str:
                 ecosystem=ecosystem,
                 finding=None,
                 registry_entries=result.registry_entries,
-                bom_ref=(f"crypto-inventory:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}" if ecosystem == "rust" else f"crypto-inventory:{ecosystem}:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}"),
+                bom_ref=unique_bom_ref(
+                    f"crypto-inventory:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}" if ecosystem == "rust" else f"crypto-inventory:{ecosystem}:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}",
+                    algorithm,
+                ),
             )
         )
 

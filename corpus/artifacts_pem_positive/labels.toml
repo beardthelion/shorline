@@ -15,3 +15,15 @@ rule_id = "shl.artifact.q5.private_key.ed25519"
 class = "Q5"
 algorithm = "ed25519"
 path = "id.key"
+
+[[expect]]
+rule_id = "shl.artifact.q1.certificate.sha1"
+class = "Q1"
+algorithm = "sha1"
+path = "weak.crt"
+
+[[expect]]
+rule_id = "shl.artifact.q6.certificate.rsa_sign"
+class = "Q6"
+algorithm = "rsa-sign"
+path = "weak.crt"

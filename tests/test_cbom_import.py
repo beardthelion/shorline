@@ -80,6 +80,9 @@ def test_valid_external_cbom_merges_and_preserves_component_metadata(tmp_path):
     assert asset["bom-ref"] == "crypto:external-ed25519"
     assert {"name": "external:tool", "value": "synthetic"} in asset["properties"]
     assert asset["evidence"]["occurrences"][0]["location"] == "src/identity.py"
+    native_finding = finding.to_dict()
+    assert native_finding["bom_ref"] == "crypto:external-ed25519"
+    assert {"name": "external:tool", "value": "synthetic"} in native_finding["cbom_properties"]
 
     sarif = json.loads(render_sarif(result))
     validate(sarif, ROOT / "tests" / "schemas" / "sarif-schema-2.1.0.json")
@@ -133,6 +136,10 @@ def test_malformed_json_and_non_cbom_are_fail_closed(tmp_path):
     with pytest.raises(CbomImportError):
         load_external_cbom(wrong, load_scan_data()[0])
 
+    wrong_version = write_cbom(tmp_path / "wrong-version.json", {"bomFormat": "CycloneDX", "specVersion": "1.5", "components": []})
+    with pytest.raises(CbomImportError):
+        load_external_cbom(wrong_version, load_scan_data()[0])
+
 
 def test_cli_invalid_merged_cbom_exits_two(tmp_path, capsys):
     bad = tmp_path / "bad.json"
@@ -175,3 +182,122 @@ def test_cbom_deduplication_is_location_scoped(tmp_path):
     imported = next(finding for finding in result.findings if finding.id != "shl-native")
     assert [location.path for location in imported.locations] == ["src/second.py"]
     assert imported.refs
+
+
+def test_locationless_import_does_not_emit_duplicate_cbom_assets(tmp_path):
+    document = external_document()
+    del document["components"][0]["evidence"]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+    result = empty_result()
+
+    merge_external_cbom(result, load_external_cbom(path, load_scan_data()[0]))
+    cbom = json.loads(render_cbom(result))
+
+    assets = [
+        component for component in cbom["components"]
+        if component["type"] == "cryptographic-asset" and component["name"] == "ed25519"
+    ]
+    assert len(assets) == 1
+
+
+def test_key_establishment_and_protocol_assets_keep_taxonomy_distinction(tmp_path):
+    document = external_document()
+    key_component = document["components"][0]
+    key_component.update({
+        "bom-ref": "crypto:x25519",
+        "name": "X25519",
+        "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {"primitive": "key-agree"}},
+    })
+    protocol_component = dict(key_component)
+    protocol_component.update({
+        "bom-ref": "protocol:x25519",
+        "cryptoProperties": {"assetType": "protocol", "protocolProperties": {"type": "tls", "variant": "X25519"}},
+        "evidence": {"occurrences": [{"location": "src/tls.py", "line": 3}]},
+    })
+    document["components"] = [key_component, protocol_component]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+    result = empty_result()
+
+    merge_external_cbom(result, load_external_cbom(path, load_scan_data()[0]))
+    by_ref = {finding.bom_ref: finding for finding in result.findings}
+
+    assert by_ref["crypto:x25519"].class_name == "Q2"
+    assert by_ref["protocol:x25519"].class_name == "Q3"
+
+
+def test_duplicate_imported_bom_refs_are_unique_in_emitted_cbom(tmp_path):
+    document = external_document()
+    first = document["components"][0]
+    second = dict(first)
+    second["evidence"] = {"occurrences": [{"location": "src/other.py", "line": 11}]}
+    document["components"] = [first, second]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+    result = empty_result()
+
+    merge_external_cbom(result, load_external_cbom(path, load_scan_data()[0]))
+    cbom = json.loads(render_cbom(result))
+    refs = [component["bom-ref"] for component in cbom["components"]]
+
+    assert len(refs) == len(set(refs))
+    assert "crypto:external-ed25519" in refs
+    assert all(
+        {"name": "shorline:imported_bom_ref", "value": "crypto:external-ed25519"} in component.get("properties", [])
+        for component in cbom["components"]
+        if component["type"] == "cryptographic-asset"
+    )
+
+
+def test_repeated_locationless_import_is_not_duplicated(tmp_path):
+    document = external_document()
+    del document["components"][0]["evidence"]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+    registry = load_scan_data()[0]
+    result = empty_result()
+
+    merge_external_cbom(result, load_external_cbom(path, registry))
+    merge_external_cbom(result, load_external_cbom(path, registry))
+
+    assert len(result.findings) == 1
+    assert len(result.inventory) == 1
+
+
+def test_generic_algorithm_names_do_not_guess_parameter_sets(tmp_path):
+    document = external_document()
+    rsa_component = document["components"][0]
+    rsa_component.update({
+        "bom-ref": "crypto:rsa-generic",
+        "name": "RSA",
+        "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {}},
+    })
+    aes_component = dict(rsa_component)
+    aes_component.update({"bom-ref": "crypto:aes-generic", "name": "AES"})
+    document["components"] = [rsa_component, aes_component]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+
+    imported = load_external_cbom(path, load_scan_data()[0])
+
+    assert {item.name: item.algorithm for item in imported} == {
+        "RSA": "unresolved-crypto",
+        "AES": "unresolved-crypto",
+    }
+
+
+def test_rsa_primitive_selects_signature_or_key_transport(tmp_path):
+    document = external_document()
+    signature = document["components"][0]
+    signature.update({
+        "bom-ref": "crypto:rsa-sign",
+        "name": "RSA",
+        "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {"primitive": "signature"}},
+    })
+    transport = dict(signature)
+    transport.update({
+        "bom-ref": "crypto:rsa-transport",
+        "cryptoProperties": {"assetType": "algorithm", "algorithmProperties": {"primitive": "pke"}},
+    })
+    document["components"] = [signature, transport]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+
+    imported = load_external_cbom(path, load_scan_data()[0])
+
+    assert [item.algorithm for item in imported] == ["rsa-sign", "rsa-key-transport"]

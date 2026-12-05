@@ -20,6 +20,7 @@ class CbomImportError(RuntimeError):
 class ImportedCrypto:
     algorithm: str
     function: str
+    asset_type: str
     class_name: str
     confidence: str
     locations: tuple[Location, ...]
@@ -79,7 +80,9 @@ def _map_algorithm(component: dict[str, Any], registry: Registry) -> str:
     if "rsa" in compact:
         if any(token in compact for token in ("oaep", "keytransport", "keyencipherment")) or primitive in {"pke", "key-agree", "key-transport"}:
             return "rsa-key-transport"
-        return "rsa-sign"
+        if primitive == "signature" or any(token in compact for token in ("signature", "sign", "pss")):
+            return "rsa-sign"
+        return "unresolved-crypto"
     if "ecdsa" in compact or primitive == "signature" and any(token in lowered for token in ("p-256", "p-384", "p-521", "secp256k1")):
         if "secp256k1" in compact:
             return "ecdsa-secp256k1"
@@ -99,9 +102,13 @@ def _map_algorithm(component: dict[str, Any], registry: Registry) -> str:
             return "ecdh-p521"
         if "curve25519" in compact:
             return "x25519"
-    for algorithm, entry in registry.entries.items():
-        if compact == _compact(algorithm) or compact == _compact(entry.family):
-            return algorithm
+    family_matches = [
+        algorithm
+        for algorithm, entry in registry.entries.items()
+        if compact == _compact(algorithm) or compact == _compact(entry.family)
+    ]
+    if len(family_matches) == 1:
+        return family_matches[0]
     direct = (
         ("sha3-256", ("sha3256",)),
         ("sha3-384", ("sha3384",)),
@@ -124,19 +131,21 @@ def _map_algorithm(component: dict[str, Any], registry: Registry) -> str:
     return "unresolved-crypto"
 
 
-def _classify(algorithm: str, function: str, registry: Registry) -> str:
+def _classify(algorithm: str, function: str, asset_type: str, registry: Registry) -> str:
     entry = registry.entries.get(algorithm)
     if algorithm == "unresolved-crypto" or entry is None or entry.quantum == "unknown":
         return "Q10"
     if entry.quantum == "classical-weak":
         return "Q1"
     if entry.quantum in {"grover-only", "pq-standard"}:
+        if asset_type == "protocol" and algorithm == "x25519mlkem768":
+            return "Q4"
         return "Q0"
     if entry.quantum == "shor-broken":
         if function == "signature":
             return "Q6"
         if function == "key-establishment":
-            return "Q3"
+            return "Q3" if asset_type == "protocol" else "Q2"
     return "Q10"
 
 
@@ -185,12 +194,15 @@ def load_external_cbom(path: Path, registry: Registry) -> list[ImportedCrypto]:
         algorithm = _map_algorithm(component, registry)
         entry = registry.entries.get(algorithm)
         function = entry.function if entry else "other"
+        crypto = component.get("cryptoProperties", {}) if isinstance(component.get("cryptoProperties"), dict) else {}
+        asset_type = str(crypto.get("assetType", "algorithm"))
         locations = _occurrences(component)
         bom_ref = str(component.get("bom-ref") or f"external-crypto:{index}")
         imported.append(ImportedCrypto(
             algorithm=algorithm,
             function=function,
-            class_name=_classify(algorithm, function, registry),
+            asset_type=asset_type,
+            class_name=_classify(algorithm, function, asset_type, registry),
             confidence="medium" if locations else "low",
             locations=locations,
             bom_ref=bom_ref,
@@ -257,8 +269,15 @@ def merge_external_cbom(result: ScanResult, imported: list[ImportedCrypto]) -> i
         for location in item.locations
     }
     merged = 0
+    imported_keys = {
+        (finding.algorithm, finding.bom_ref)
+        for finding in result.findings
+        if finding.bom_ref is not None
+    }
     for item in sorted(imported, key=lambda value: (value.algorithm, value.bom_ref)):
         finding = _finding(item, scan_root)
+        if not finding.locations and (finding.algorithm, finding.bom_ref) in imported_keys:
+            continue
         if finding.locations:
             unique_locations = [
                 location for location in finding.locations
@@ -276,6 +295,7 @@ def merge_external_cbom(result: ScanResult, imported: list[ImportedCrypto]) -> i
                     note=f"imported cryptographic asset {item.name}",
                 )]
         result.findings.append(finding)
+        imported_keys.add((finding.algorithm, finding.bom_ref))
         native_keys.update(_dedup_key(finding))
         merged += 1
         for location in finding.locations:

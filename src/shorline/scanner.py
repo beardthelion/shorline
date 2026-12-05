@@ -174,6 +174,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         rules_root = repository_root() / "rules"
         rule_dirs = [path for path in sorted(rules_root.iterdir()) if path.is_dir()]
         semgrep_matches = run_semgrep(scan_root.resolve(), rule_dirs)
+        artifact_findings, artifact_inventory = scan_artifacts(scan_root.resolve(), registry)
     except (ArtifactScanError, LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
 
@@ -222,7 +223,6 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
             )
         )
 
-    artifact_findings, artifact_inventory = scan_artifacts(scan_root.resolve(), registry)
     for finding in semgrep_findings:
         inventory.append(
             InventoryItem(

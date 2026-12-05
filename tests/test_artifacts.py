@@ -1,5 +1,8 @@
 import base64
 import json
+import os
+
+import pytest
 
 from shorline.artifacts import scan_artifacts
 from shorline.emitters.cbom import render_cbom
@@ -64,14 +67,32 @@ def spki(algorithm_oid, parameters, public_key):
     return seq(algorithm, bit_string(public_key))
 
 
+def utc_time():
+    return tlv(0x17, b"260101000000Z")
+
+
+def x509_name():
+    common_name = seq(oid_hex("550403"), tlv(0x13, b"example"))
+    return seq(tlv(0x31, common_name))
+
+
 def certificate(spki_der, signature_oid):
-    tbs = seq(integer(b"\x01"), spki_der)
     signature_algorithm = seq(oid_hex(signature_oid), null())
+    tbs = seq(
+        tlv(0xA0, integer(b"\x02")),
+        integer(b"\x01"),
+        signature_algorithm,
+        x509_name(),
+        seq(utc_time(), utc_time()),
+        x509_name(),
+        spki_der,
+    )
     return seq(tbs, signature_algorithm, bit_string(b"signature"))
 
 
 RSA_ENCRYPTION = "2a864886f70d010101"
 SHA256_WITH_RSA = "2a864886f70d01010b"
+SHA1_WITH_RSA = "2a864886f70d010105"
 EC_PUBLIC_KEY = "2a8648ce3d0201"
 SECP256R1 = "2a8648ce3d030107"
 ECDSA_WITH_SHA256 = "2a8648ce3d040302"
@@ -124,6 +145,19 @@ def test_der_certificate_is_parsed_without_external_tools(tmp_path):
     assert finding.locations[0].path == "device.der"
 
 
+def test_sha1_certificate_signature_is_classically_weak(tmp_path):
+    modulus = b"\x00" + b"\x80" + b"\x04" * 255
+    key = spki(RSA_ENCRYPTION, null(), rsa_public_key(modulus))
+    (tmp_path / "weak.crt").write_bytes(certificate(key, SHA1_WITH_RSA))
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    weak = next(item for item in findings if item.algorithm == "sha1")
+    assert weak.class_name == "Q1"
+    assert weak.evidence[0].note == "SHA-1 certificate"
+    assert any(item.algorithm == "rsa-sign" and item.class_name == "Q6" for item in findings)
+
+
 def test_openssh_public_keys_report_algorithm_and_rsa_size(tmp_path):
     ed_blob = ssh_string(b"ssh-ed25519") + ssh_string(b"\x01" * 32)
     rsa_modulus = b"\x80" + b"\x01" * 255
@@ -152,6 +186,55 @@ def test_openssh_private_key_header_reports_algorithm_without_key_material(tmp_p
 
     assert any(item.algorithm == "ed25519" for item in findings)
     assert body not in json.dumps([item.to_dict() for item in findings])
+
+
+def test_der_subject_public_key_info_is_parsed(tmp_path):
+    key = spki(EC_PUBLIC_KEY, oid_hex(SECP256R1), b"\x04" + b"\x03" * 64)
+    (tmp_path / "identity.der").write_bytes(key)
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    assert any(item.algorithm == "ecdsa-p256" for item in findings)
+
+
+def test_non_regular_extensionless_files_are_not_read(tmp_path):
+    os.mkfifo(tmp_path / "key-material")
+
+    findings, inventory = scan_artifacts(tmp_path, registry())
+
+    assert findings == []
+    assert inventory == []
+
+
+def test_symlinked_artifacts_outside_scan_root_are_not_followed(tmp_path):
+    scan_root = tmp_path / "scan"
+    outside = tmp_path / "outside"
+    scan_root.mkdir()
+    outside.mkdir()
+    key = spki(EC_PUBLIC_KEY, oid_hex(SECP256R1), b"\x04" + b"\x05" * 64)
+    (outside / "identity.pem").write_text(pem("PUBLIC KEY", key))
+    (scan_root / "identity.pem").symlink_to(outside / "identity.pem")
+
+    findings, inventory = scan_artifacts(scan_root, registry())
+
+    assert findings == []
+    assert inventory == []
+
+
+def test_artifact_scan_errors_become_operational_errors(tmp_path, monkeypatch):
+    import shorline.scanner as scanner_module
+    from shorline.artifacts import ArtifactScanError
+    from shorline.scanner import OperationalError
+
+    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args: [])
+
+    def fail_artifacts(*_args):
+        raise ArtifactScanError("artifact traversal failed")
+
+    monkeypatch.setattr(scanner_module, "scan_artifacts", fail_artifacts)
+
+    with pytest.raises(OperationalError, match="artifact traversal failed"):
+        scanner_module.scan_target(tmp_path)
 
 
 def test_private_key_material_never_appears_in_any_output(tmp_path, capsys):
@@ -230,3 +313,19 @@ identity_rotatable = true
 
     assert finding.context == "declared"
     assert finding.severity == "low"
+
+
+def test_repeated_openssh_key_lines_emit_one_cbom_asset(tmp_path):
+    blob = ssh_string(b"ssh-ed25519") + ssh_string(b"\x01" * 32)
+    line = "ssh-ed25519 " + base64.b64encode(blob).decode() + " host\n"
+    (tmp_path / "authorized_keys").write_text(line + line)
+
+    result = scan_target(tmp_path)
+    cbom = json.loads(render_cbom(result))
+    assets = [
+        component for component in cbom["components"]
+        if component["type"] == "cryptographic-asset" and component["name"] == "ed25519"
+    ]
+
+    assert len(assets) == 1
+    assert len(assets[0]["evidence"]["occurrences"]) == 2

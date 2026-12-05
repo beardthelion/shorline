@@ -4,6 +4,7 @@ import base64
 import binascii
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -413,7 +414,7 @@ def _observations_for_key(facts: KeyFacts, artifact: str, path: str, line: int, 
             class_name="Q1",
             path=path,
             line=line,
-            label=weak_digest.upper().replace("SHA1", "SHA-1").replace("MD5", "MD5"),
+            label={"md5": "MD5", "sha1": "SHA-1"}[weak_digest],
             artifact=artifact,
         ))
     observations.append(Observation(
@@ -467,8 +468,12 @@ def _parse_key_file(data: bytes, path: str) -> list[Observation]:
         if observations:
             return observations
     suffix = Path(path).suffix.lower()
-    if suffix in {".der", ".cer"}:
-        observations.extend(_parse_der_key(None, data, path, 1))
+    if suffix in KEY_EXTENSIONS:
+        for label in (None, "PUBLIC KEY", "PRIVATE KEY", "RSA PRIVATE KEY", "EC PRIVATE KEY"):
+            parsed = _parse_der_key(label, data, path, 1)
+            if parsed:
+                observations.extend(parsed)
+                break
     return observations
 
 
@@ -529,7 +534,8 @@ def _artifact_files(root: Path) -> list[Path]:
             if candidate.is_symlink() or not _is_candidate(candidate):
                 continue
             try:
-                if candidate.stat().st_size <= SIZE_CAP_BYTES and candidate.resolve().is_relative_to(root):
+                metadata = candidate.stat()
+                if stat.S_ISREG(metadata.st_mode) and metadata.st_size <= SIZE_CAP_BYTES and candidate.resolve().is_relative_to(root):
                     found.append(candidate)
             except OSError as exc:
                 errors.append(exc)

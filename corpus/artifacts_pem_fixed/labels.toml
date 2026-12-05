@@ -14,3 +14,6 @@ rule_id = "shl.artifact.q5.public_key.ecdsa_p256"
 
 [[forbid]]
 rule_id = "shl.artifact.q5.private_key.ed25519"
+
+[[forbid]]
+rule_id = "shl.artifact.q1.certificate.sha1"

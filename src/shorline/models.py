@@ -94,6 +94,10 @@ class Finding:
         }
         if self.ecosystem != "rust":
             result["ecosystem"] = self.ecosystem
+        if self.bom_ref is not None:
+            result["bom_ref"] = self.bom_ref
+        if self.cbom_properties is not None:
+            result["cbom_properties"] = self.cbom_properties
         return result
 
 
