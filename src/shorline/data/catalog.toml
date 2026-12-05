@@ -1,0 +1,398 @@
+version = "0.1.0"
+
+[[crates]]
+crate = "ring"
+provides = ["ed25519", "ecdsa-p256", "ecdsa-p384", "rsa-sign", "x25519", "ecdh-p256", "ecdh-p384", "sha256", "sha384", "sha512", "hmac-sha256", "hkdf-sha256", "aes-128", "aes-256", "chacha20poly1305"]
+provider_role = "tls-backend"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/ring/0.17.14", "https://crates.io/crates/ring/0.17.14"]
+notes = "Feature and API evidence checked against crates.io metadata and docs.rs for 0.17.14."
+
+[[crates]]
+crate = "aws-lc-rs"
+provides = ["ed25519", "ecdsa-p256", "ecdsa-p384", "rsa-sign", "x25519", "ecdh-p256", "ecdh-p384", "sha256", "sha384", "sha512", "hmac-sha256", "hkdf-sha256", "aes-128", "aes-256", "chacha20poly1305", "ml-kem-512", "ml-kem-768", "ml-kem-1024", "x25519mlkem768"]
+provider_role = "tls-backend"
+hybrid_capable = true
+hybrid_feature = "rustls prefer-post-quantum"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/aws-lc-rs/1.19.0", "https://crates.io/crates/aws-lc-rs/1.19.0"]
+notes = "Feature evidence checked against crates.io metadata for 1.19.0; rustls exposes the hybrid preference through its aws-lc-rs provider."
+
+[[crates]]
+crate = "aws-lc-sys"
+provides = ["ed25519", "ecdsa-p256", "ecdsa-p384", "rsa-sign", "x25519", "ecdh-p256", "ecdh-p384", "sha256", "sha384", "sha512", "aes-128", "aes-256", "chacha20poly1305", "ml-kem-768"]
+provider_role = "primitive"
+hybrid_capable = true
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/aws-lc-sys/0.47.0", "https://crates.io/crates/aws-lc-sys/0.47.0"]
+
+[[crates]]
+crate = "rustls"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "protocol"
+hybrid_capable = true
+hybrid_feature = "prefer-post-quantum"
+hybrid_since = "0.23"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/rustls/0.23.48", "https://crates.io/crates/rustls/0.23.48"]
+notes = "The 0.23.48 feature table has prefer-post-quantum depending on aws_lc_rs, and default includes prefer-post-quantum."
+[crates.features]
+ring = ["provider:ring"]
+aws_lc_rs = ["provider:aws-lc-rs"]
+prefer-post-quantum = ["hybrid:x25519mlkem768"]
+
+[[crates]]
+crate = "tokio-rustls"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "wrapper"
+hybrid_capable = true
+hybrid_feature = "aws-lc-rs plus rustls prefer-post-quantum"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/tokio-rustls/0.26.6", "https://crates.io/crates/tokio-rustls/0.26.6"]
+[crates.features]
+ring = ["provider:ring"]
+aws-lc-rs = ["provider:aws-lc-rs"]
+
+[[crates]]
+crate = "hyper-rustls"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "wrapper"
+hybrid_capable = true
+hybrid_feature = "aws-lc-rs plus rustls prefer-post-quantum"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/hyper-rustls/0.27.10", "https://crates.io/crates/hyper-rustls/0.27.10"]
+[crates.features]
+ring = ["provider:ring"]
+aws-lc-rs = ["provider:aws-lc-rs"]
+
+[[crates]]
+crate = "reqwest"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "wrapper"
+hybrid_capable = true
+hybrid_feature = "rustls aws-lc-rs plus prefer-post-quantum where enabled"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/reqwest/0.13.5", "https://crates.io/crates/reqwest/0.13.5", "https://crates.io/crates/reqwest/0.12.24"]
+notes = "Feature evidence checked against crates.io feature metadata for 0.12.24 and 0.13.5. In 0.12, rustls-tls selects the ring provider unless a no-provider feature is used; in 0.13, rustls selects aws-lc-rs."
+[crates.features]
+rustls-tls = ["provider:ring"]
+rustls-tls-no-provider = ["provider:none"]
+rustls-tls-webpki-roots-no-provider = ["provider:none"]
+rustls-tls-native-roots-no-provider = ["provider:none"]
+rustls-tls-manual-roots-no-provider = ["provider:none"]
+rustls = ["provider:aws-lc-rs"]
+
+[[crates]]
+crate = "native-tls"
+provides = ["x25519", "ecdh-p256", "rsa-key-transport"]
+provider_role = "wrapper"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/native-tls/0.2.18", "https://crates.io/crates/native-tls/0.2.18"]
+notes = "Uses platform TLS; capabilities are operating-system dependent, so static classification stays low confidence."
+
+[[crates]]
+crate = "openssl"
+provides = ["rsa-sign", "rsa-key-transport", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "ed25519", "x25519", "ecdh-p256", "ecdh-p384", "ecdh-p521", "sha1", "md5", "sha256", "sha384", "sha512", "aes-128", "aes-256", "chacha20poly1305", "3des"]
+provider_role = "tls-backend"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/openssl/0.10.82", "https://crates.io/crates/openssl/0.10.82"]
+
+[[crates]]
+crate = "boring"
+provides = ["rsa-sign", "rsa-key-transport", "ecdsa-p256", "ecdsa-p384", "ed25519", "x25519", "ecdh-p256", "ecdh-p384", "sha256", "sha384", "sha512", "aes-128", "aes-256", "chacha20poly1305", "ml-kem-768", "ml-dsa-44"]
+provider_role = "tls-backend"
+hybrid_capable = true
+hybrid_feature = "mlkem"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/boring/5.6.1", "https://crates.io/crates/boring/5.6.1"]
+[crates.features]
+mlkem = ["pq"]
+mldsa = ["pq"]
+pq-experimental = ["pq"]
+
+[[crates]]
+crate = "ed25519-dalek"
+provides = ["ed25519"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/ed25519-dalek/3.0.0", "https://crates.io/crates/ed25519-dalek/3.0.0"]
+
+[[crates]]
+crate = "curve25519-dalek"
+provides = ["x25519"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/curve25519-dalek/5.1.0", "https://crates.io/crates/curve25519-dalek/5.1.0"]
+
+[[crates]]
+crate = "x25519-dalek"
+provides = ["x25519"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/x25519-dalek/3.0.0", "https://crates.io/crates/x25519-dalek/3.0.0"]
+
+[[crates]]
+crate = "k256"
+provides = ["ecdsa-secp256k1"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/k256/0.14.0", "https://crates.io/crates/k256/0.14.0"]
+
+[[crates]]
+crate = "p256"
+provides = ["ecdsa-p256", "ecdh-p256"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/p256/0.14.0", "https://crates.io/crates/p256/0.14.0"]
+
+[[crates]]
+crate = "p384"
+provides = ["ecdsa-p384", "ecdh-p384"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/p384/0.14.0", "https://crates.io/crates/p384/0.14.0"]
+
+[[crates]]
+crate = "ecdsa"
+provides = ["ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "ecdsa-secp256k1"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/ecdsa/0.17.0", "https://crates.io/crates/ecdsa/0.17.0"]
+
+[[crates]]
+crate = "rsa"
+provides = ["rsa-sign", "rsa-key-transport"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/rsa/0.10.0", "https://crates.io/crates/rsa/0.10.0"]
+
+[[crates]]
+crate = "secp256k1"
+provides = ["ecdsa-secp256k1"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/secp256k1/0.29.100", "https://crates.io/crates/secp256k1/0.29.100"]
+
+[[crates]]
+crate = "libp2p-tls"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "protocol"
+hybrid_capable = true
+hybrid_feature = "rustls aws-lc-rs prefer-post-quantum"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/libp2p-tls/0.7.0", "https://crates.io/crates/libp2p-tls/0.7.0"]
+
+[[crates]]
+crate = "libp2p-quic"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "protocol"
+hybrid_capable = true
+hybrid_feature = "quinn rustls aws-lc-rs prefer-post-quantum"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/libp2p-quic/0.14.0", "https://crates.io/crates/libp2p-quic/0.14.0"]
+
+[[crates]]
+crate = "libp2p-noise"
+provides = ["x25519", "chacha20poly1305", "sha256"]
+provider_role = "protocol"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/libp2p-noise/0.47.0", "https://crates.io/crates/libp2p-noise/0.47.0"]
+
+[[crates]]
+crate = "libp2p-identity"
+provides = ["ed25519", "ecdsa-secp256k1", "rsa-sign"]
+provider_role = "protocol"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/libp2p-identity/0.3.1", "https://crates.io/crates/libp2p-identity/0.3.1"]
+
+[[crates]]
+crate = "quinn"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "protocol"
+hybrid_capable = true
+hybrid_feature = "rustls prefer-post-quantum with aws-lc-rs"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/quinn/0.11.12", "https://crates.io/crates/quinn/0.11.12"]
+[crates.features]
+rustls-ring = ["provider:ring"]
+rustls-aws-lc-rs = ["provider:aws-lc-rs"]
+__rustls-post-quantum-test = ["hybrid:x25519mlkem768"]
+
+[[crates]]
+crate = "jsonwebtoken"
+provides = ["ed25519", "ecdsa-p256", "ecdsa-p384", "rsa-sign"]
+provider_role = "wrapper"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/jsonwebtoken/12.0.0", "https://crates.io/crates/jsonwebtoken/12.0.0"]
+
+[[crates]]
+crate = "ssh-key"
+provides = ["ed25519", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "rsa-sign", "ml-dsa-44", "ml-dsa-87"]
+provider_role = "primitive"
+hybrid_capable = true
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/ssh-key/0.7.0", "https://crates.io/crates/ssh-key/0.7.0"]
+
+[[crates]]
+crate = "russh"
+provides = ["rsa-sign", "ecdsa-p256", "ecdsa-p384", "ecdsa-p521", "ecdh-p256", "ecdh-p384", "finite-field-dh", "sha1", "3des", "ml-kem-768", "ml-dsa-44"]
+provider_role = "protocol"
+hybrid_capable = true
+hybrid_feature = "kex-mlkem or kex-mlkem-nistp"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/russh/0.66.0", "https://crates.io/crates/russh/0.66.0"]
+[crates.features]
+kex-mlkem = ["pq"]
+kex-mlkem-nistp = ["hybrid"]
+kex-ecdh = ["classical"]
+kex-dh = ["classical"]
+
+[[crates]]
+crate = "crypto_box"
+provides = ["x25519", "chacha20poly1305", "xchacha20poly1305"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/crypto_box/0.10.0-pre.0", "https://crates.io/crates/crypto_box/0.10.0-pre.0"]
+
+[[crates]]
+crate = "hpke"
+provides = ["x25519", "ecdh-p256", "ecdh-p384", "ecdh-p521", "ml-kem-768", "aes-256", "chacha20poly1305", "hkdf-sha256"]
+provider_role = "primitive"
+hybrid_capable = true
+hybrid_feature = "mlkem"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/hpke/0.15.2", "https://crates.io/crates/hpke/0.15.2"]
+[crates.features]
+x25519 = ["classical"]
+nistp = ["classical"]
+mlkem = ["pq"]
+
+[[crates]]
+crate = "snow"
+provides = ["x25519", "ecdh-p256", "chacha20poly1305", "xchacha20poly1305", "aes-256", "sha256", "blake2b", "blake3"]
+provider_role = "protocol"
+hybrid_capable = true
+hybrid_feature = "use-pqcrypto-kyber1024 with hfs"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/snow/0.10.3", "https://crates.io/crates/snow/0.10.3"]
+
+[[crates]]
+crate = "sha1"
+provides = ["sha1"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/sha1/0.10.7", "https://crates.io/crates/sha1/0.10.7"]
+
+[[crates]]
+crate = "md-5"
+provides = ["md5"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/md-5/0.11.0", "https://crates.io/crates/md-5/0.11.0"]
+
+[[crates]]
+crate = "sha2"
+provides = ["sha256", "sha384", "sha512"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/sha2/0.11.3", "https://crates.io/crates/sha2/0.11.3"]
+
+[[crates]]
+crate = "sha3"
+provides = ["sha3-256", "sha3-384", "sha3-512"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/sha3/0.12.0", "https://crates.io/crates/sha3/0.12.0"]
+
+[[crates]]
+crate = "hkdf"
+provides = ["hkdf-sha256"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/hkdf/0.13.0", "https://crates.io/crates/hkdf/0.13.0"]
+
+[[crates]]
+crate = "hmac"
+provides = ["hmac-sha256"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/hmac/0.13.0", "https://crates.io/crates/hmac/0.13.0"]
+
+[[crates]]
+crate = "chacha20poly1305"
+provides = ["chacha20poly1305", "xchacha20poly1305"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/chacha20poly1305/0.11.0", "https://crates.io/crates/chacha20poly1305/0.11.0"]
+
+[[crates]]
+crate = "aes-gcm"
+provides = ["aes-128", "aes-256"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/aes-gcm/0.11.1", "https://crates.io/crates/aes-gcm/0.11.1"]
+
+[[crates]]
+crate = "ml-kem"
+provides = ["ml-kem-512", "ml-kem-768", "ml-kem-1024"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/ml-kem/0.3.4", "https://crates.io/crates/ml-kem/0.3.4"]
+notes = "Pre-1.0 crate; Q9 reporting treats maturity separately from algorithm standardization."
+
+[[crates]]
+crate = "ml-dsa"
+provides = ["ml-dsa-44", "ml-dsa-65", "ml-dsa-87"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/ml-dsa/0.1.2", "https://crates.io/crates/ml-dsa/0.1.2"]
+notes = "Pre-1.0 crate; Q9 reporting treats maturity separately from algorithm standardization."
+
+[[crates]]
+crate = "slh-dsa"
+provides = ["slh-dsa"]
+provider_role = "primitive"
+hybrid_capable = false
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/slh-dsa/0.2.0", "https://crates.io/crates/slh-dsa/0.2.0"]
+notes = "Pre-1.0 crate; Q9 reporting treats maturity separately from algorithm standardization."
+
+[[crates]]
+crate = "sqlx"
+provides = ["x25519", "x25519mlkem768"]
+provider_role = "wrapper"
+hybrid_capable = true
+hybrid_feature = "tls-rustls-aws-lc-rs with rustls post-quantum preference"
+audit_status = "unknown"
+refs = ["https://docs.rs/crate/sqlx/0.9.1", "https://crates.io/crates/sqlx/0.9.1"]
+notes = "Feature evidence checked against crates.io metadata for 0.9.1."
+[crates.features]
+tls-rustls-ring = ["provider:ring"]
+tls-rustls = ["provider:ring"]
+tls-rustls-aws-lc-rs = ["provider:aws-lc-rs"]

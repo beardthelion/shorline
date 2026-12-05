@@ -1,0 +1,15 @@
+rules:
+  - id: shl.rust.q5.did_key_ed25519_prefix
+    languages: [rust]
+    severity: ERROR
+    message: did:key construction uses the fixed Ed25519 multicodec prefix
+    metadata:
+      shl_class: Q5
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_agility: A1
+      shl_confidence: high
+      shl_note: a did:key Ed25519 identity is the raw public key and has no algorithm rotation path
+    pattern-either:
+      - pattern: "[0xed, 0x01]"
+      - pattern: vec![0xed, 0x01]

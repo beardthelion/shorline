@@ -1,0 +1,54 @@
+rules:
+  - id: shl.rust.q2.crypto_box_seal
+    languages: [rust]
+    severity: ERROR
+    message: X25519 crypto_box seal on a key-wrapping path
+    metadata:
+      shl_class: Q2
+      shl_algorithm: x25519
+      shl_function: key-establishment
+      shl_confidence: high
+      shl_crate: crypto_box
+      shl_note: X25519 key wrap can expose durable ciphertext to harvest-now-decrypt-later collection
+    pattern-either:
+      - pattern: |
+          let $BOX = crypto_box::ChaChaBox::new(...);
+          ...
+          $BOX.seal(...);
+      - pattern: |
+          let $BOX = ChaChaBox::new(...);
+          ...
+          $BOX.seal(...);
+      - pattern: |
+          let $BOX = crypto_box::XSalsa20Poly1305Box::new(...);
+          ...
+          $BOX.seal(...);
+      - pattern: |
+          let $BOX = ChaChaBox::new(...);
+          ...
+          $BOX.encrypt(...);
+      - pattern: |
+          let $BOX = crypto_box::ChaChaBox::new(...);
+          ...
+          $BOX.encrypt(...);
+      - pattern: |
+          let $BOX = ChaChaBox::new(...);
+          ...
+          $BOX.decrypt(...);
+      - pattern: |
+          let $BOX = crypto_box::ChaChaBox::new(...);
+          ...
+          $BOX.decrypt(...);
+
+  - id: shl.rust.q2.hpke_classical_seal
+    languages: [rust]
+    severity: ERROR
+    message: classical HPKE seal using X25519 or ECDH
+    metadata:
+      shl_class: Q2
+      shl_algorithm: x25519
+      shl_function: key-establishment
+      shl_confidence: medium
+      shl_crate: hpke
+      shl_note: classical HPKE key establishment can expose durable ciphertext to harvest-now-decrypt-later collection
+    pattern-regex: single_shot_(seal|open)|setup_seal|setup_open

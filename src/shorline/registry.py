@@ -93,7 +93,7 @@ def _validate_entry(entry: dict[str, Any], index: int) -> RegistryEntry:
 def load_registry(path: Path) -> Registry:
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise RegistryValidationError(f"cannot load registry {path}: {exc}") from exc
     version = raw.get("version")
     if not isinstance(version, str) or not version:

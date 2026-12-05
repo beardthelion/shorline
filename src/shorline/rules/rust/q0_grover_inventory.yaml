@@ -1,0 +1,72 @@
+rules:
+  - id: shl.rust.q0.sha256_constructor
+    languages: [rust]
+    severity: INFO
+    message: SHA-256 is Grover-only at this parameter size
+    metadata:
+      shl_class: Q0
+      shl_algorithm: sha256
+      shl_function: hash
+      shl_confidence: high
+      shl_crate: sha2
+      shl_note: SHA-256 is a Grover-only hash and is acceptable at 256 bits
+    pattern-either:
+      - pattern: sha2::Sha256::new()
+      - pattern: Sha256::new()
+
+  - id: shl.rust.q0.sha384_constructor
+    languages: [rust]
+    severity: INFO
+    message: SHA-384 is Grover-only at this parameter size
+    metadata:
+      shl_class: Q0
+      shl_algorithm: sha384
+      shl_function: hash
+      shl_confidence: high
+      shl_crate: sha2
+      shl_note: SHA-384 is a Grover-only hash and is acceptable at 384 bits
+    pattern-either:
+      - pattern: sha2::Sha384::new()
+      - pattern: Sha384::new()
+
+  - id: shl.rust.q0.xchacha20poly1305_constructor
+    languages: [rust]
+    severity: INFO
+    message: XChaCha20-Poly1305 is Grover-only at 256 bits
+    metadata:
+      shl_class: Q0
+      shl_algorithm: xchacha20poly1305
+      shl_function: aead
+      shl_confidence: high
+      shl_crate: chacha20poly1305
+      shl_note: XChaCha20-Poly1305 uses a 256-bit key and is Grover-only
+    pattern-either:
+      - pattern: XChaCha20Poly1305::new_from_slice(...)
+      - pattern: chacha20poly1305::XChaCha20Poly1305::new_from_slice(...)
+
+  - id: shl.rust.q0.hmac_sha256_use
+    languages: [rust]
+    severity: INFO
+    message: HMAC-SHA256 is Grover-only at this parameter size
+    metadata:
+      shl_class: Q0
+      shl_algorithm: hmac-sha256
+      shl_function: mac
+      shl_confidence: high
+      shl_crate: hmac
+      shl_note: HMAC-SHA256 is Grover-only and acceptable at 256 bits
+    pattern-either:
+      - pattern-regex: 'type\s+\w*Hmac\w*\s*=\s*Hmac\s*<\s*(sha2::)?Sha256\s*>'
+      - pattern-regex: 'Hmac\s*::\s*<\s*(sha2::)?Sha256\s*>'
+
+  - id: shl.rust.q0.hkdf_sha256_use
+    languages: [rust]
+    severity: INFO
+    message: HKDF-SHA256 is Grover-only at this parameter size
+    metadata:
+      shl_class: Q0
+      shl_algorithm: hkdf-sha256
+      shl_function: kdf
+      shl_confidence: medium
+      shl_note: HKDF-SHA256 is Grover-only and acceptable at 256 bits
+    pattern-regex: 'fn\s+\w*hkdf\w*sha256\w*\s*\('

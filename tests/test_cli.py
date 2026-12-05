@@ -249,3 +249,12 @@ rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", 
     assert source_findings[0]["class"] == "Q4"
     assert source_findings[0]["algorithm"] == "x25519mlkem768"
     assert source_findings[0]["agility"] == []
+
+
+def test_output_write_failure_is_operational_failure(tmp_path, capsys):
+    missing_parent = tmp_path / "missing" / "out.json"
+
+    rc = main(["scan", str(tmp_path), "--json", str(missing_parent)])
+
+    assert rc == 2
+    assert "cannot write output" in capsys.readouterr().err.lower()

@@ -93,7 +93,7 @@ def _parse_dependency(name: str, value: Any, scope: str, line: int) -> ManifestD
 def parse_manifest(path: Path) -> Manifest:
     try:
         raw = tomllib.loads(path.read_text(encoding="utf-8"))
-    except (OSError, tomllib.TOMLDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError) as exc:
         raise ManifestParseError(f"cannot parse {path}: {exc}") from exc
     package = raw.get("package", {})
     package_name = package.get("name") if isinstance(package, dict) else None
@@ -154,11 +154,18 @@ def discover_manifests(scan_root: Path) -> list[Path]:
 def load_cargo_metadata(path: Path) -> CargoMetadata:
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ManifestParseError(f"cannot parse cargo metadata {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise ManifestParseError(f"cargo metadata {path} must contain a JSON object")
+    packages = raw.get("packages", [])
+    if not isinstance(packages, list):
+        raise ManifestParseError(f"cargo metadata {path} packages must be an array")
     names_by_id: dict[str, str] = {}
     versions_by_crate: dict[str, set[str]] = {}
-    for package in raw.get("packages", []):
+    for package in packages:
+        if not isinstance(package, dict):
+            raise ManifestParseError(f"cargo metadata {path} package entries must be objects")
         package_id = package.get("id")
         name = package.get("name")
         version = package.get("version")
@@ -168,7 +175,14 @@ def load_cargo_metadata(path: Path) -> CargoMetadata:
                 versions_by_crate.setdefault(name, set()).add(version)
     features_by_crate: dict[str, set[str]] = {}
     resolve = raw.get("resolve") or {}
-    for node in resolve.get("nodes", []):
+    if not isinstance(resolve, dict):
+        raise ManifestParseError(f"cargo metadata {path} resolve must be an object")
+    nodes = resolve.get("nodes", [])
+    if not isinstance(nodes, list):
+        raise ManifestParseError(f"cargo metadata {path} resolve nodes must be an array")
+    for node in nodes:
+        if not isinstance(node, dict):
+            raise ManifestParseError(f"cargo metadata {path} resolve node entries must be objects")
         package_id = node.get("id")
         name = names_by_id.get(package_id)
         if name is None:

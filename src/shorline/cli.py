@@ -37,10 +37,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def write_or_print(content: str, destination: str | None) -> None:
-    if destination in (None, "-"):
-        print(content, end="")
-    else:
-        Path(destination).write_text(content, encoding="utf-8")
+    try:
+        if destination in (None, "-"):
+            print(content, end="")
+        else:
+            Path(destination).write_text(content, encoding="utf-8")
+    except OSError as exc:
+        target = "stdout" if destination in (None, "-") else destination
+        raise OperationalError(f"cannot write output to {target}: {exc}") from exc
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -74,14 +78,18 @@ def main(argv: list[str] | None = None) -> int:
         print(str(exc), file=sys.stderr)
         return 2
 
-    if args.json is not None:
-        write_or_print(render_native(result), args.json)
-    if args.cbom is not None:
-        write_or_print(render_cbom(result), args.cbom)
-    if args.sarif is not None:
-        write_or_print(render_sarif(result, include_info=args.include_info), args.sarif)
-    if args.json != "-":
-        print(render_human(result), end="")
+    try:
+        if args.json is not None:
+            write_or_print(render_native(result), args.json)
+        if args.cbom is not None:
+            write_or_print(render_cbom(result), args.cbom)
+        if args.sarif is not None:
+            write_or_print(render_sarif(result, include_info=args.include_info), args.sarif)
+        if args.json != "-":
+            print(render_human(result), end="")
+    except OperationalError as exc:
+        print(str(exc), file=sys.stderr)
+        return 2
     return 1 if any(finding.gating for finding in result.findings) else 0
 
 

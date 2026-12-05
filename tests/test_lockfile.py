@@ -173,3 +173,11 @@ refs = ["https://example.com/ring"]
     catalog = load_catalog(catalog_path)
 
     assert scan_lockfiles(tmp_path, registry, catalog) == []
+
+
+def test_invalid_utf8_lockfile_is_parse_error(tmp_path):
+    path = tmp_path / "Cargo.lock"
+    path.write_bytes(b"\xff\xfe\x00")
+
+    with pytest.raises(LockfileParseError):
+        parse_lockfile(path)

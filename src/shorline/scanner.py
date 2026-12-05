@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+from importlib.resources import files
 from pathlib import Path
 
 from shorline import TAXONOMY_VERSION, __version__
@@ -27,6 +28,9 @@ def require_semgrep() -> str:
 
 
 def repository_root() -> Path:
+    package_root = Path(str(files("shorline")))
+    if (package_root / "data" / "registry.toml").is_file() and (package_root / "rules" / "rust").is_dir():
+        return package_root
     return Path(__file__).resolve().parents[2]
 
 

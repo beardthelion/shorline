@@ -1,0 +1,127 @@
+rules:
+  - id: shl.rust.q6.ed25519_sign_longlived
+    languages: [rust]
+    severity: WARNING
+    message: Ed25519 signing with no expiry evidence in the same path
+    metadata:
+      shl_class: Q6
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_confidence: low
+      shl_crate: ed25519-dalek
+      shl_note: Ed25519 signature has no visible expiry or binding and must be treated as long-lived
+    patterns:
+      - pattern-either:
+          - pattern: $KEY.sign(...)
+          - pattern: $KEY.sign_b64(...)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(keypair|signing_key|issuer|key).*
+
+  - id: shl.rust.q6.ed25519_verify_longlived
+    languages: [rust]
+    severity: WARNING
+    message: Ed25519 verification with no expiry evidence in the same path
+    metadata:
+      shl_class: Q6
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_confidence: low
+      shl_crate: ed25519-dalek
+      shl_note: Ed25519 verification has no visible expiry or binding and must be treated as long-lived
+    patterns:
+      - pattern-either:
+          - pattern: $KEY.verify(...)
+          - pattern: $KEY.verify_strict(...)
+      - metavariable-regex:
+          metavariable: $KEY
+          regex: (?i).*(verifying_key|key|vk).*
+
+  - id: shl.rust.q7.ed25519_bounded_verify
+    languages: [rust]
+    severity: INFO
+    message: Ed25519 verification appears bounded by expiry or replay window
+    metadata:
+      shl_class: Q7
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_confidence: medium
+      shl_crate: ed25519-dalek
+      shl_note: Ed25519 signature appears time-bounded because expiry or replay-window enforcement precedes the operation
+    patterns:
+      - pattern-either:
+          - pattern: $KEY.verify(...)
+          - pattern: $KEY.verify_strict(...)
+          - pattern: $KEY.sign(...)
+          - pattern: $KEY.sign_b64(...)
+      - pattern-either:
+          - patterns:
+              - pattern-inside: |
+                  if $NOW > $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $NOW >= $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $BOUND < $NOW { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $BOUND <= $NOW { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $AGE > $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(max_age|window).*
+          - patterns:
+              - pattern-inside: |
+                  if $AGE >= $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(max_age|window).*
+
+  - id: shl.rust.q8.external_secp256k1_sign
+    languages: [rust]
+    severity: INFO
+    message: secp256k1 signing may be fixed by an external chain or protocol
+    metadata:
+      shl_class: Q8
+      shl_algorithm: ecdsa-secp256k1
+      shl_function: signature
+      shl_confidence: medium
+      shl_crate: secp256k1
+      shl_note: secp256k1 signing is Shor-broken and may be fixed by an external system
+    pattern-either:
+      - pattern-regex: secp256k1.*sign|sign.*secp256k1
+      - pattern: "let $SIGNER: PrivateKeySigner = ...;"
+
+  - id: shl.rust.q8.ans104_ed25519_sigtype
+    languages: [rust]
+    severity: INFO
+    message: ANS-104 Ed25519 signature type is fixed by an external protocol
+    metadata:
+      shl_class: Q8
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_confidence: medium
+      shl_crate: ed25519-dalek
+      shl_note: ANS-104 sigtype 2 fixes Ed25519 for data items stored by Arweave-compatible systems
+    pattern-regex: \bconst\s+[A-Z0-9_]*ED25519[A-Z0-9_]*\s*:\s*(?:u8|u16)\s*=\s*2\s*;

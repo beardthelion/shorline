@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from shorline.manifest import ManifestParseError, discover_manifests, parse_manifest, scan_manifests
+from shorline.manifest import ManifestParseError, discover_manifests, load_cargo_metadata, parse_manifest, scan_manifests
 
 
 def write_manifest(path: Path, body: str) -> None:
@@ -321,3 +321,19 @@ rustls = "0.22"
     assert len(evidence) == 1
     assert evidence[0].class_name == "Q3"
     assert evidence[0].algorithm == "x25519"
+
+
+def test_invalid_utf8_manifest_is_parse_error(tmp_path):
+    path = tmp_path / "Cargo.toml"
+    path.write_bytes(b"\xff\xfe\x00")
+
+    with pytest.raises(ManifestParseError):
+        parse_manifest(path)
+
+
+def test_structurally_malformed_cargo_metadata_is_parse_error(tmp_path):
+    path = tmp_path / "metadata.json"
+    path.write_text('{"packages": {"not": "a list"}}', encoding="utf-8")
+
+    with pytest.raises(ManifestParseError):
+        load_cargo_metadata(path)

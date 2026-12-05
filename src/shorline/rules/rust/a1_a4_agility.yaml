@@ -1,0 +1,89 @@
+rules:
+  - id: shl.rust.a1.hardcoded_alg
+    languages: [rust]
+    severity: WARNING
+    message: hardcoded signature algorithm tag
+    metadata:
+      shl_class: Q10
+      shl_algorithm: unresolved-crypto
+      shl_function: other
+      shl_agility: A1
+      shl_confidence: medium
+      shl_note: hardcoded algorithm tag assumes one signature algorithm
+    pattern-regex: '(?im)^\s*(?!/)\S[^\n]*alg\s*[=:]\s*"(ed25519|eddsa|es256|es384|rs256|rs512)"'
+
+  - id: shl.rust.a2.fixed_signature_or_key_length
+    languages: [rust]
+    severity: WARNING
+    message: fixed classical signature or key length check
+    metadata:
+      shl_class: Q10
+      shl_algorithm: unresolved-crypto
+      shl_function: other
+      shl_agility: A2
+      shl_confidence: medium
+      shl_note: fixed length check assumes a classical signature or key encoding
+    patterns:
+      - pattern-either:
+          - pattern: $VALUE.len() == 64
+          - pattern: $VALUE.len() == 32
+          - pattern: $VALUE.len() != 64
+          - pattern: $VALUE.len() != 32
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: (?i).*(sig|signature|public_key|pubkey|pk|key).*
+
+  - id: shl.rust.a2.fixed_base64_signature_length
+    languages: [rust]
+    severity: WARNING
+    message: fixed base64url Ed25519 signature length
+    metadata:
+      shl_class: Q10
+      shl_algorithm: ed25519
+      shl_function: signature
+      shl_agility: A2
+      shl_confidence: high
+      shl_note: 86 characters is the base64url length of a 64-byte Ed25519 signature
+    patterns:
+      - pattern-either:
+          - pattern: $VALUE.len() == 86
+          - pattern: $VALUE.len() != 86
+      - metavariable-regex:
+          metavariable: $VALUE
+          regex: (?i).*(sig|signature).*
+
+  - id: shl.rust.a3.identifier_length_cap
+    languages: [rust]
+    severity: WARNING
+    message: identifier length cap can reject post-quantum keys
+    metadata:
+      shl_class: Q10
+      shl_algorithm: unresolved-crypto
+      shl_function: other
+      shl_agility: A3
+      shl_confidence: medium
+      shl_note: identifier length cap is below the smallest post-quantum public key encoding
+    pattern-either:
+      - patterns:
+          - pattern-either:
+              - pattern: $VALUE.len() == 64
+              - pattern: $VALUE.len() != 64
+              - pattern: $VALUE.len() <= 64
+              - pattern: $VALUE.len() >= 64
+          - metavariable-regex:
+              metavariable: $VALUE
+              regex: (?i).*(did|identifier|account|key_id|method_id).*
+      - pattern-regex: 'const\s+\w*(DID|IDENTIFIER|KEY_ID|METHOD_ID)\w*LEN\w*\s*:\s*usize\s*=\s*(4[08]|64)\s*;'
+
+  - id: shl.rust.a4.missing_or_unread_algorithm_tag
+    languages: [rust]
+    severity: WARNING
+    message: signed data structure may lack enforced algorithm tagging
+    metadata:
+      shl_class: Q10
+      shl_algorithm: unresolved-crypto
+      shl_function: signature
+      shl_agility: A4
+      shl_confidence: low
+      shl_note: signed serialized data appears to have missing or unenforced algorithm tagging
+    pattern-regex: '(?s)struct\s+\w*(Signature|Signed|Receipt|Certificate|Attestation)\w*\s*\{[^}]*signature\s*:'
