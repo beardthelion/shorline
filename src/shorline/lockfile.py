@@ -149,10 +149,8 @@ def scan_lockfiles(scan_root: Path, registry: Registry, catalog: Catalog) -> lis
         relative = lockfile_path.relative_to(root).as_posix()
         for package_key in sorted(lockfile.packages):
             package = lockfile.packages[package_key]
-            if package.name not in catalog.entries:
-                continue
-            entry = catalog.entries[package.name]
-            if entry.ecosystem != "rust":
+            entry = catalog.lookup(package.name, "rust")
+            if entry is None:
                 continue
             if not catalog_version_matches(entry.versions, package.version):
                 continue

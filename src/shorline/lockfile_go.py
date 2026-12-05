@@ -42,12 +42,14 @@ def parse_go_mod(path: Path) -> GoModule:
             in_require = False
         elif stripped.startswith("require "):
             match = _REQUIRE.match(stripped[len("require "):])
-            if match:
-                requires[match.group(1)] = (match.group(2), number)
+            if not match:
+                raise LockfileParseError(f"cannot parse {path}: malformed require at line {number}")
+            requires[match.group(1)] = (match.group(2), number)
         elif in_require and stripped and not stripped.startswith("//"):
             match = _REQUIRE.match(stripped)
-            if match:
-                requires[match.group(1)] = (match.group(2), number)
+            if not match:
+                raise LockfileParseError(f"cannot parse {path}: malformed require at line {number}")
+            requires[match.group(1)] = (match.group(2), number)
     return GoModule(path=path, go_version=go_version, go_line=go_line, requires=requires)
 
 
@@ -59,8 +61,8 @@ def parse_go_sum(path: Path) -> dict[str, tuple[str, int]]:
     versions: dict[str, tuple[str, int]] = {}
     for number, line in enumerate(lines, 1):
         parts = line.split()
-        if len(parts) < 2 or not parts[1].startswith("v"):
-            continue
+        if len(parts) != 3 or not parts[1].startswith("v"):
+            raise LockfileParseError(f"cannot parse {path}: malformed module checksum at line {number}")
         name, version = parts[0], parts[1].removesuffix("/go.mod")
         versions.setdefault(name, (version.lstrip("v"), number))
     return versions
@@ -130,5 +132,6 @@ def scan_go_lockfiles(scan_root: Path, catalog: Catalog) -> tuple[list[Dependenc
                     line=go_line,
                     scope="normal",
                     confidence="medium" if not hybrid else "high",
+                    ecosystem="go",
                 ))
     return evidence, providers

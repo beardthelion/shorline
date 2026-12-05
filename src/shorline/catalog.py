@@ -31,17 +31,29 @@ class CatalogEntry:
     ecosystem: str = "rust"
 
 
+class CatalogEntries(dict):
+    def _key(self, key):
+        if isinstance(key, str):
+            return ("rust", key)
+        return key
+
+    def __getitem__(self, key):
+        return super().__getitem__(self._key(key))
+
+    def get(self, key, default=None):
+        return super().get(self._key(key), default)
+
+    def __contains__(self, key):
+        return super().__contains__(self._key(key))
+
+
 @dataclass(frozen=True)
 class Catalog:
     version: str
-    entries: dict[str, CatalogEntry]
+    entries: CatalogEntries
 
     def lookup(self, name: str, ecosystem: str) -> CatalogEntry | None:
-        for key in (name, f"{ecosystem}:{name}"):
-            entry = self.entries.get(key)
-            if entry is not None and entry.crate == name and entry.ecosystem == ecosystem:
-                return entry
-        return None
+        return self.entries.get((ecosystem, name))
 
 
 def _load_toml(path: Path) -> dict[str, Any]:
@@ -116,17 +128,14 @@ def load_catalog(path: Path, override_path: Path | None = None) -> Catalog:
     version = raw.get("version")
     if not isinstance(version, str) or not version:
         raise CatalogValidationError("catalog requires a non-empty version")
-    entries: dict[str, CatalogEntry] = {}
+    entries: CatalogEntries = CatalogEntries()
     for entry in _entries_from(raw, path):
-        key = entry.crate
-        if key in entries and entries[key].ecosystem != entry.ecosystem:
-            key = f"{entry.ecosystem}:{entry.crate}"
-        if key in entries:
+        key = (entry.ecosystem, entry.crate)
+        if dict.__contains__(entries, key):
             raise CatalogValidationError(f"duplicate catalog package {entry.crate!r} in ecosystem {entry.ecosystem!r}")
-        entries[key] = entry
+        dict.__setitem__(entries, key, entry)
     if override_path is not None:
         override_raw = _load_toml(override_path)
         for entry in _entries_from(override_raw, override_path):
-            key = entry.crate if entry.crate not in entries or entries[entry.crate].ecosystem == entry.ecosystem else f"{entry.ecosystem}:{entry.crate}"
-            entries[key] = entry
+            dict.__setitem__(entries, (entry.ecosystem, entry.crate), entry)
     return Catalog(version=version, entries=entries)

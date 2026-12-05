@@ -156,3 +156,6 @@ def test_catalog_entries_are_ecosystem_scoped():
     assert catalog.lookup("jsonwebtoken", "rust") is not None
     assert catalog.lookup("jsonwebtoken", "npm") is not None
     assert catalog.lookup("jsonwebtoken", "npm").ecosystem == "npm"
+    assert ("rust", "jsonwebtoken") in catalog.entries
+    assert ("npm", "jsonwebtoken") in catalog.entries
+    assert catalog.entries["rustls"].ecosystem == "rust"

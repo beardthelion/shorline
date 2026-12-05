@@ -51,6 +51,9 @@ def load_scan_data(catalog_override: Path | None = None) -> tuple[Registry, Cata
 
 
 def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
+    entry = catalog.lookup(item.crate_name, item.ecosystem)
+    if entry is None:
+        raise OperationalError(f"dependency evidence has no catalog entry: {item.ecosystem}/{item.crate_name}")
     path = item.lockfile_path
     algorithm = "unresolved-crypto"
     rule_id = f"shl.{item.ecosystem}.q10.dependency.{item.crate_name}.{item.crate_version}"
@@ -74,7 +77,7 @@ def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
             )
         ],
         context="undeclared",
-        refs=(catalog.lookup(item.crate_name, item.ecosystem) or catalog.entries.get(item.crate_name)).refs,
+        refs=entry.refs,
         note=f"cryptographic package {item.crate_name} is present in the dependency graph, but no usage was resolved",
         scope=item.scope,
         ecosystem=item.ecosystem,
@@ -83,14 +86,15 @@ def dependency_finding(item: DependencyEvidence, catalog: Catalog) -> Finding:
 
 def provider_finding(item: ProviderEvidence, registry: Registry, catalog: Catalog) -> Finding:
     path = item.manifest_path
-    ecosystem = "go" if item.crate_name == "crypto/tls" else "rust"
+    ecosystem = item.ecosystem
     rule_id = f"shl.{ecosystem}.{item.class_name.lower()}.provider.{item.crate_name}"
     severity = "info" if item.class_name == "Q4" else "medium"
     exposure = "mitigated" if item.class_name == "Q4" else "hndl"
     location = Location(path=path, line=item.line)
     refs = list(registry.entries[item.algorithm].refs)
-    if item.crate_name in catalog.entries:
-        refs.extend(ref for ref in catalog.entries[item.crate_name].refs if ref not in refs)
+    catalog_entry = catalog.lookup(item.crate_name, item.ecosystem)
+    if catalog_entry is not None:
+        refs.extend(ref for ref in catalog_entry.refs if ref not in refs)
     return Finding(
         id=stable_finding_id(rule_id, path, item.algorithm),
         rule_id=rule_id,
@@ -209,7 +213,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
                 function=finding.function,
                 locations=finding.locations,
                 crate=item.crate_name,
-                ecosystem="go" if item.crate_name == "crypto/tls" else "rust",
+                ecosystem=item.ecosystem,
             )
         )
 

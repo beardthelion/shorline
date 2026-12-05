@@ -27,7 +27,7 @@ rules:
     languages: [javascript, typescript]
     severity: ERROR
     message: elliptic-curve key establishment is harvest-now decrypt-later exposed
-    metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519/ECDH key establishment is Shor-vulnerable}
+    metadata: {shl_class: Q2, shl_algorithm: finite-field-dh, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: Diffie-Hellman or elliptic-curve key establishment is Shor-vulnerable}
     pattern-either:
       - pattern: "crypto.diffieHellman($X)"
       - pattern: "subtle.deriveBits({name: 'X25519', ...}, $K, $L)"

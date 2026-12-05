@@ -14,6 +14,8 @@ from shorline.models import Finding, ScanResult
 from shorline.scanner import OperationalError, repository_root, scan_target
 
 CONFIDENCE_AT_LEAST_MEDIUM = {"high", "medium"}
+CORPUS_SUFFIXES = {".rs", ".toml", ".go", ".js", ".ts", ".jsx", ".tsx", ".py", ".json", ".txt", ".lock"}
+CORPUS_FILENAMES = {"go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "requirements.txt"}
 
 
 class CorpusError(Exception):
@@ -89,7 +91,7 @@ def _matches(label: dict, finding: Finding) -> bool:
 def _case_text(case: Path) -> str:
     parts = []
     for path in sorted(case.rglob("*")):
-        if path.is_file() and path.name != "labels.toml" and path.suffix in {".rs", ".toml", ".go", ".js", ".ts", ".jsx", ".tsx", ".py", ".json", ".txt", ".lock"} or path.name in {"go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "requirements.txt"}:
+        if path.is_file() and path.name != "labels.toml" and (path.suffix in CORPUS_SUFFIXES or path.name in CORPUS_FILENAMES):
             try:
                 parts.append(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):

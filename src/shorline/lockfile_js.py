@@ -64,9 +64,12 @@ def scan_js_lockfiles(scan_root: Path, catalog: Catalog) -> list[DependencyEvide
                 raw = yaml.safe_load(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError, yaml.YAMLError) as exc:
                 raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
-            if not isinstance(raw, dict) or not isinstance(raw.get("packages"), dict):
-                raise LockfileParseError(f"cannot parse {path}: packages must be an object")
-            for key in raw["packages"]:
+            if not isinstance(raw, dict):
+                raise LockfileParseError(f"cannot parse {path}: top-level YAML value must be an object")
+            lock_packages = raw.get("packages") if isinstance(raw.get("packages"), dict) else raw.get("snapshots")
+            if not isinstance(lock_packages, dict):
+                raise LockfileParseError(f"cannot parse {path}: packages or snapshots must be an object")
+            for key in lock_packages:
                 text = str(key)
                 if text.startswith("/"):
                     text = text[1:]

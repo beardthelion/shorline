@@ -22,7 +22,8 @@ rules:
     metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519 key establishment is Shor-vulnerable}
     pattern-either:
       - pattern: "x25519.X25519PrivateKey.exchange($P, $K)"
-      - pattern: "$K.exchange($P)"
+      - pattern: x25519.X25519PrivateKey.generate()
+      - pattern: x25519.X25519PrivateKey.from_private_bytes($K)
       - pattern: "nacl.public.Box($A, $B)"
       - pattern: "nacl.public.SealedBox($K)"
   - id: shl.python.q2.rsa_oaep_encrypt
@@ -30,9 +31,7 @@ rules:
     severity: ERROR
     message: RSA OAEP encryption is harvest-now decrypt-later exposed
     metadata: {shl_class: Q2, shl_algorithm: rsa-key-transport, shl_function: pke, shl_confidence: high, shl_agility: [A4], shl_note: RSA encryption is Shor-vulnerable key transport}
-    patterns:
-      - pattern: "$K.encrypt($M, $P)"
-      - pattern-regex: padding\.OAEP\s*\(
+    pattern: "$K.encrypt($M, padding.OAEP(...))"
   - id: shl.python.q6.ed25519_sign
     languages: [python]
     severity: WARNING
@@ -40,6 +39,7 @@ rules:
     metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519/ECDSA signatures are Shor-vulnerable}
     pattern-either:
       - pattern: "ed25519.Ed25519PrivateKey.sign($K, $M)"
+      - pattern: ed25519.Ed25519PrivateKey.generate()
       - pattern: "$K.sign($M, ec.ECDSA($H))"
   - id: shl.python.q6.jwt_encode
     languages: [python]

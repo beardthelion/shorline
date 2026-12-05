@@ -38,3 +38,12 @@ def test_malformed_package_lock_fails_closed(tmp_path):
     (tmp_path / "package-lock.json").write_text("not json")
     with pytest.raises(LockfileParseError):
         scan_js_lockfiles(tmp_path, load_scan_data()[1])
+
+
+def test_pnpm_lock_snapshots_are_accepted(tmp_path):
+    (tmp_path / "pnpm-lock.yaml").write_text("""lockfileVersion: '9.0'
+snapshots:
+  /jose@5.9.6: {}
+""")
+    evidence = scan_js_lockfiles(tmp_path, load_scan_data()[1])
+    assert [item.crate_name for item in evidence] == ["jose"]

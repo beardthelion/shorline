@@ -57,3 +57,11 @@ def test_tls_comment_does_not_create_provider_evidence(tmp_path):
     evidence, providers = scan_go_lockfiles(tmp_path, catalog())
     assert evidence == []
     assert providers == []
+
+
+def test_malformed_go_mod_require_fails_closed(tmp_path):
+    import pytest
+    from shorline.lockfile import LockfileParseError
+    (tmp_path / "go.mod").write_text("module example.com/x\n\nrequire (\n not-a-module\n)\n")
+    with pytest.raises(LockfileParseError, match="malformed require"):
+        scan_go_lockfiles(tmp_path, catalog())

@@ -46,6 +46,7 @@ class ProviderEvidence:
     scope: str
     confidence: str
     source: str = "D2"
+    ecosystem: str = "rust"
 
 
 @dataclass(frozen=True)
