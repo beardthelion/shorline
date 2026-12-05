@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "shorline"
+version = "0.1.0"
+description = "Static cryptographic inventory and quantum-migration classifier for Rust source trees"
+readme = "README.md"
+requires-python = ">=3.11"
+license = {text = "Apache-2.0 OR MIT"}
+dependencies = [
+  "packaging>=24",
+  "PyYAML>=6",
+]
+
+[project.optional-dependencies]
+test = [
+  "pytest>=8",
+  "jsonschema>=4",
+]
+
+[project.scripts]
+shorline = "shorline.cli:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
