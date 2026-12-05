@@ -38,9 +38,9 @@ def scan_js_lockfiles(scan_root: Path, catalog: Catalog) -> list[DependencyEvide
     root = scan_root.resolve()
     try:
         paths = discover_named_files(root, {"package-lock.json", "pnpm-lock.yaml"}, ignored={".git", "node_modules"})
+        dev_scopes = _package_dev_scopes(root)
     except ValueError as exc:
         raise LockfileParseError(str(exc)) from exc
-    dev_scopes = _package_dev_scopes(root)
     evidence: list[DependencyEvidence] = []
     for path in paths:
         relative = path.relative_to(root).as_posix()
