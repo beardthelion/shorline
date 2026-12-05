@@ -408,3 +408,10 @@ family = "3DES"
 function = "block-cipher"
 quantum = "classical-weak"
 refs = ["https://csrc.nist.gov/pubs/sp/800/67/r2/final"]
+
+[[algorithms]]
+id = "unresolved-crypto"
+family = "unresolved"
+function = "other"
+quantum = "unknown"
+refs = ["https://doc.rust-lang.org/cargo/reference/resolver.html"]
