@@ -7,6 +7,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from shorline.versions import parse_version
+
 
 class ManifestParseError(ValueError):
     pass
@@ -193,23 +195,6 @@ def load_cargo_metadata(path: Path) -> CargoMetadata:
     return CargoMetadata(features_by_crate=features_by_crate, versions_by_crate=versions_by_crate)
 
 
-def _parse_version(value: str | None) -> tuple[int, int, int] | None:
-    if not value:
-        return None
-    cleaned = value.strip().lstrip("^~")
-    if cleaned.startswith((">=", "<=", ">", "<", "=")):
-        cleaned = cleaned.lstrip(">=< ")
-    parts = cleaned.split(".")
-    try:
-        return (
-            int(parts[0]),
-            int(parts[1]) if len(parts) > 1 else 0,
-            int(parts[2].split("-")[0].split("+")[0]) if len(parts) > 2 else 0,
-        )
-    except (ValueError, IndexError):
-        return None
-
-
 def _known_versions(
     dependency: ManifestDependency,
     metadata: CargoMetadata | None,
@@ -221,7 +206,7 @@ def _known_versions(
     if locked_versions is not None:
         versions.update(locked_versions.get(dependency.name, set()))
     if not versions and dependency.version_req:
-        parsed = _parse_version(dependency.version_req)
+        parsed = parse_version(dependency.version_req)
         if parsed is not None:
             versions.add(".".join(str(part) for part in parsed))
     return versions
@@ -233,7 +218,7 @@ def _rustls_supports_hybrid(
     locked_versions: dict[str, set[str]] | None,
 ) -> bool:
     for version in _known_versions(dependency, metadata, locked_versions):
-        parsed = _parse_version(version)
+        parsed = parse_version(version)
         if parsed is not None and parsed >= (0, 23, 0):
             return True
     return False
@@ -271,7 +256,7 @@ def _classify_rustls_like(features: set[str]) -> tuple[str, str, str, list[str]]
 
 
 def _version_major_minor(version_req: str | None) -> tuple[int, int] | None:
-    parsed = _parse_version(version_req)
+    parsed = parse_version(version_req)
     if parsed is None:
         return None
     return parsed[:2]

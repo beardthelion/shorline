@@ -7,6 +7,7 @@ from pathlib import Path
 
 from shorline.catalog import Catalog
 from shorline.registry import Registry
+from shorline.versions import parse_version
 
 
 class LockfileParseError(ValueError):
@@ -109,18 +110,6 @@ def discover_lockfiles(scan_root: Path) -> list[Path]:
     return sorted(found, key=lambda path: path.relative_to(root).as_posix())
 
 
-def _version_tuple(version: str) -> tuple[int, int, int] | None:
-    parts = version.split(".")
-    try:
-        return (
-            int(parts[0]),
-            int(parts[1]) if len(parts) > 1 else 0,
-            int(parts[2].split("-")[0].split("+")[0]) if len(parts) > 2 else 0,
-        )
-    except (ValueError, IndexError):
-        return None
-
-
 def _compare(version: tuple[int, int, int], operator: str, bound: tuple[int, int, int]) -> bool:
     if operator == ">=":
         return version >= bound
@@ -138,7 +127,7 @@ def _compare(version: tuple[int, int, int], operator: str, bound: tuple[int, int
 def catalog_version_matches(version_range: str | None, version: str) -> bool:
     if not version_range:
         return True
-    parsed_version = _version_tuple(version)
+    parsed_version = parse_version(version)
     if parsed_version is None:
         return False
     for raw_part in version_range.split(","):
@@ -152,7 +141,7 @@ def catalog_version_matches(version_range: str | None, version: str) -> bool:
                 operator = candidate
                 bound_text = part[len(candidate) :].strip()
                 break
-        bound = _version_tuple(bound_text)
+        bound = parse_version(bound_text)
         if bound is None:
             return False
         if part[0].isdigit() and operator == "==":
