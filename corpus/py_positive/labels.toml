@@ -1,0 +1,17 @@
+
+[[expect]]
+rule_id = "shl.python.q0.sha256"
+[[expect]]
+rule_id = "shl.python.q1.md5_sha1"
+[[expect]]
+rule_id = "shl.python.q2.x25519_exchange"
+[[expect]]
+rule_id = "shl.python.q2.rsa_oaep_encrypt"
+[[expect]]
+rule_id = "shl.python.q6.ed25519_sign"
+[[expect]]
+rule_id = "shl.python.q6.jwt_encode"
+[[expect]]
+rule_id = "shl.python.a1.jwt_fixed_algorithm"
+[[expect]]
+rule_id = "shl.python.a2.fixed_signature_length"

@@ -1,0 +1,66 @@
+rules:
+  - id: shl.go.q0.sha256_new
+    languages: [go]
+    severity: INFO
+    message: SHA-256 hash inventory
+    metadata: {shl_class: Q0, shl_algorithm: sha256, shl_function: hash, shl_confidence: high, shl_note: SHA-256 has Grover-only exposure}
+    pattern-either:
+      - pattern: "sha256.New()"
+      - pattern: "sha256.Sum256($X)"
+  - id: shl.go.q1.md5_sha1_new
+    languages: [go]
+    severity: WARNING
+    message: MD5 or SHA-1 constructor is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5/SHA-1 are classically weak and are not quantum findings}
+    pattern-either:
+      - pattern: "md5.New()"
+      - pattern: "sha1.New()"
+  - id: shl.go.q2.rsa_encrypt
+    languages: [go]
+    severity: ERROR
+    message: RSA encryption is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: rsa-key-transport, shl_function: pke, shl_confidence: high, shl_agility: [A4], shl_note: RSA encryption is Shor-vulnerable key transport}
+    pattern-either:
+      - pattern: "rsa.EncryptOAEP($H, $R, $K, $M, $L)"
+      - pattern: "rsa.EncryptPKCS1v15($R, $K, $M)"
+  - id: shl.go.q2.x25519_exchange
+    languages: [go]
+    severity: ERROR
+    message: X25519 key establishment is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519 key establishment is Shor-vulnerable}
+    pattern-either:
+      - pattern: "$X.ECDH($P)"
+      - pattern: "ecdh.X25519().NewPrivateKey($K)"
+  - id: shl.go.q3.tls_classical_curves
+    languages: [go]
+    severity: WARNING
+    message: TLS configuration pins classical-only curves
+    metadata: {shl_class: Q3, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A7], shl_note: TLS curve preferences omit hybrid post-quantum key exchange}
+    patterns:
+      - pattern: "tls.Config{CurvePreferences: []tls.CurveID{...}}"
+      - pattern-not: "tls.Config{CurvePreferences: []tls.CurveID{..., tls.X25519MLKEM768, ...}}"
+  - id: shl.go.q4.tls_hybrid_curve
+    languages: [go]
+    severity: INFO
+    message: TLS configuration explicitly enables X25519MLKEM768
+    metadata: {shl_class: Q4, shl_algorithm: x25519mlkem768, shl_function: key-establishment, shl_confidence: high, shl_note: TLS configuration explicitly includes hybrid X25519MLKEM768}
+    pattern: "tls.Config{CurvePreferences: []tls.CurveID{..., tls.X25519MLKEM768, ...}}"
+  - id: shl.go.q6.signatures
+    languages: [go]
+    severity: WARNING
+    message: classical signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519/ECDSA/RSA signatures are Shor-vulnerable}
+    pattern-either:
+      - pattern: "ed25519.Sign($K, $M)"
+      - pattern: "ecdsa.SignASN1($R, $K, $M)"
+      - pattern: "rsa.SignPSS($R, $K, $H, $M, $O)"
+      - pattern: "rsa.SignPKCS1v15($R, $K, $H, $M)"
+  - id: shl.go.a1.jwt_fixed_algorithm
+    languages: [go]
+    severity: WARNING
+    message: JWT signing method is hardcoded
+    metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT verification or signing names a fixed classical algorithm}
+    pattern-either:
+      - pattern: "jwt.SigningMethodRS256"
+      - pattern: "jwt.SigningMethodES256"
+      - pattern: "jwt.SigningMethodEdDSA"

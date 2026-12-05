@@ -1,0 +1,61 @@
+rules:
+  - id: shl.python.q0.sha256
+    languages: [python]
+    severity: INFO
+    message: SHA-256 hash inventory
+    metadata: {shl_class: Q0, shl_algorithm: sha256, shl_function: hash, shl_confidence: high, shl_note: SHA-256 has Grover-only exposure}
+    pattern: hashlib.sha256(...)
+  - id: shl.python.q1.md5_sha1
+    languages: [python]
+    severity: WARNING
+    message: MD5 or SHA-1 hash is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5/SHA-1 are classically weak and are not quantum findings}
+    patterns:
+      - pattern-either:
+          - pattern: "hashlib.md5(...)"
+          - pattern: "hashlib.sha1(...)"
+      - pattern-not-regex: usedforsecurity\s*=\s*False
+  - id: shl.python.q2.x25519_exchange
+    languages: [python]
+    severity: ERROR
+    message: X25519 key establishment is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519 key establishment is Shor-vulnerable}
+    pattern-either:
+      - pattern: "x25519.X25519PrivateKey.exchange($P, $K)"
+      - pattern: "$K.exchange($P)"
+      - pattern: "nacl.public.Box($A, $B)"
+      - pattern: "nacl.public.SealedBox($K)"
+  - id: shl.python.q2.rsa_oaep_encrypt
+    languages: [python]
+    severity: ERROR
+    message: RSA OAEP encryption is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: rsa-key-transport, shl_function: pke, shl_confidence: high, shl_agility: [A4], shl_note: RSA encryption is Shor-vulnerable key transport}
+    patterns:
+      - pattern: "$K.encrypt($M, $P)"
+      - pattern-regex: padding\.OAEP\s*\(
+  - id: shl.python.q6.ed25519_sign
+    languages: [python]
+    severity: WARNING
+    message: classical signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: ed25519, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: Ed25519/ECDSA signatures are Shor-vulnerable}
+    pattern-either:
+      - pattern: "ed25519.Ed25519PrivateKey.sign($K, $M)"
+      - pattern: "$K.sign($M, ec.ECDSA($H))"
+  - id: shl.python.q6.jwt_encode
+    languages: [python]
+    severity: WARNING
+    message: JWT encoding uses a classical signature algorithm
+    metadata: {shl_class: Q6, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT signatures are Shor-vulnerable}
+    pattern-regex: jwt\.encode\s*\([^\n]*algorithm\s*=\s*['"](?:RS256|ES256|EdDSA)['"]
+  - id: shl.python.a1.jwt_fixed_algorithm
+    languages: [python]
+    severity: WARNING
+    message: JWT verification allowlist is hardcoded to classical algorithms
+    metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT verification names fixed classical algorithms}
+    pattern-regex: algorithms\s*=\s*\[\s*['"](?:RS256|ES256|EdDSA)['"]\s*\]
+  - id: shl.python.a2.fixed_signature_length
+    languages: [python]
+    severity: WARNING
+    message: fixed 64-byte signature length weakens algorithm agility
+    metadata: {shl_class: A2, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A2], shl_note: fixed signature length assumes Ed25519-shaped signatures}
+    pattern-regex: len\s*\(\s*(?:sig|signature)\s*\)\s*==\s*64

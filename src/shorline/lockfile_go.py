@@ -1,0 +1,129 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+
+from shorline.catalog import Catalog
+from shorline.discovery import discover_named_files
+from shorline.lockfile import DependencyEvidence, LockfileParseError, catalog_version_matches
+from shorline.manifest import ProviderEvidence
+from shorline.versions import parse_version
+
+
+@dataclass(frozen=True)
+class GoModule:
+    path: Path
+    go_version: str | None
+    requires: dict[str, tuple[str, int]]
+
+
+_REQUIRE = re.compile(r"^\s*([A-Za-z0-9_.~+/\-]+)\s+v?([0-9][^\s]*)\s*(?://.*)?$")
+
+
+def parse_go_mod(path: Path) -> GoModule:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
+    go_version = None
+    requires: dict[str, tuple[str, int]] = {}
+    in_require = False
+    for number, line in enumerate(lines, 1):
+        stripped = line.strip()
+        if stripped.startswith("go "):
+            go_version = stripped.split()[1]
+        elif stripped == "require (":
+            in_require = True
+        elif in_require and stripped == ")":
+            in_require = False
+        elif stripped.startswith("require "):
+            match = _REQUIRE.match(stripped[len("require "):])
+            if match:
+                requires[match.group(1)] = (match.group(2), number)
+        elif in_require and stripped and not stripped.startswith("//"):
+            match = _REQUIRE.match(stripped)
+            if match:
+                requires[match.group(1)] = (match.group(2), number)
+    return GoModule(path=path, go_version=go_version, requires=requires)
+
+
+def parse_go_sum(path: Path) -> dict[str, tuple[str, int]]:
+    try:
+        lines = path.read_text(encoding="utf-8").splitlines()
+    except (OSError, UnicodeDecodeError) as exc:
+        raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
+    versions: dict[str, tuple[str, int]] = {}
+    for number, line in enumerate(lines, 1):
+        parts = line.split()
+        if len(parts) < 2 or not parts[1].startswith("v"):
+            continue
+        name, version = parts[0], parts[1].removesuffix("/go.mod")
+        versions.setdefault(name, (version.lstrip("v"), number))
+    return versions
+
+
+def _go_tls_used(root: Path) -> bool:
+    for directory in [root]:
+        for path in sorted(directory.rglob("*.go")):
+            if any(part in {".git", "vendor"} for part in path.parts) or path.is_symlink():
+                continue
+            try:
+                if '"crypto/tls"' in path.read_text(encoding="utf-8"):
+                    return True
+            except (OSError, UnicodeDecodeError):
+                continue
+    return False
+
+
+def scan_go_lockfiles(scan_root: Path, catalog: Catalog) -> tuple[list[DependencyEvidence], list[ProviderEvidence]]:
+    root = scan_root.resolve()
+    evidence: list[DependencyEvidence] = []
+    providers: list[ProviderEvidence] = []
+    try:
+        modules = discover_named_files(root, {"go.mod", "go.sum"}, ignored={".git", "vendor"})
+    except ValueError as exc:
+        raise LockfileParseError(str(exc)) from exc
+    tls_used = _go_tls_used(root)
+    seen: set[tuple[str, str]] = set()
+    for path in modules:
+        if path.name == "go.sum":
+            module_requires = parse_go_sum(path)
+            go_version = None
+        else:
+            module = parse_go_mod(path)
+            module_requires = module.requires
+            go_version = module.go_version
+        relative = path.relative_to(root).as_posix()
+        for name, (version, line) in sorted(module_requires.items()):
+            module_key = str(Path(relative).parent)
+            if (module_key, name) in seen:
+                continue
+            seen.add((module_key, name))
+            entry = catalog.lookup(name, "go")
+            if entry is None or entry.ecosystem != "go" or not catalog_version_matches(entry.versions, version):
+                continue
+            evidence.append(DependencyEvidence(
+                crate_name=name,
+                crate_version=version,
+                lockfile_path=relative,
+                line=line,
+                capabilities=sorted(entry.provides),
+                ecosystem="go",
+            ))
+        if tls_used and path.name == "go.mod" and go_version:
+            parsed = parse_version(go_version)
+            if parsed is not None:
+                hybrid = parsed >= (1, 24, 0)
+                providers.append(ProviderEvidence(
+                    crate_name="crypto/tls",
+                    provider="go-standard-library",
+                    class_name="Q4" if hybrid else "Q3",
+                    agility=[] if hybrid else ["A7"],
+                    algorithm="x25519mlkem768" if hybrid else "x25519",
+                    manifest_path=relative,
+                    line=1,
+                    scope="normal",
+                    confidence="medium" if not hybrid else "high",
+                ))
+    return evidence, providers

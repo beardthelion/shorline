@@ -1,0 +1,7 @@
+authlib==1.0.0
+cryptography==1.0.0
+ecdsa==1.0.0
+pycryptodome==1.0.0
+pyjwt==1.0.0
+pynacl==1.0.0
+rsa==1.0.0

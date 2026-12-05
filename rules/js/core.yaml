@@ -1,0 +1,65 @@
+rules:
+  - id: shl.js.q0.node_sha256
+    languages: [javascript, typescript]
+    severity: INFO
+    message: SHA-256 hash inventory
+    metadata: {shl_class: Q0, shl_algorithm: sha256, shl_function: hash, shl_confidence: high, shl_note: SHA-256 has Grover-only exposure}
+    pattern-either:
+      - pattern: "crypto.createHash('sha256')"
+      - pattern: "crypto.createHash(\"sha256\")"
+  - id: shl.js.q1.node_md5_sha1
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: MD5 or SHA-1 hash is classically weak
+    metadata: {shl_class: Q1, shl_algorithm: md5, shl_function: hash, shl_confidence: high, shl_note: MD5/SHA-1 are classically weak and are not quantum findings}
+    pattern-either:
+      - pattern: "crypto.createHash('md5')"
+      - pattern: "crypto.createHash(\"md5\")"
+      - pattern: "crypto.createHash('sha1')"
+      - pattern: "crypto.createHash(\"sha1\")"
+  - id: shl.js.q2.public_encrypt
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: RSA public-key encryption is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: rsa-key-transport, shl_function: pke, shl_confidence: high, shl_agility: [A4], shl_note: RSA encryption is Shor-vulnerable key transport}
+    pattern: crypto.publicEncrypt($K, $M)
+  - id: shl.js.q2.ecdh_x25519
+    languages: [javascript, typescript]
+    severity: ERROR
+    message: elliptic-curve key establishment is harvest-now decrypt-later exposed
+    metadata: {shl_class: Q2, shl_algorithm: x25519, shl_function: key-establishment, shl_confidence: high, shl_agility: [A4], shl_note: X25519/ECDH key establishment is Shor-vulnerable}
+    pattern-either:
+      - pattern: "crypto.diffieHellman($X)"
+      - pattern: "subtle.deriveBits({name: 'X25519', ...}, $K, $L)"
+      - pattern: "subtle.deriveBits({name: \"X25519\", ...}, $K, $L)"
+      - pattern: "nacl.box($M, $N, $P, $S)"
+  - id: shl.js.q6.crypto_sign
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: classical signature operation is forge-later exposed
+    metadata: {shl_class: Q6, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: classical signatures are Shor-vulnerable}
+    pattern-either:
+      - pattern: "crypto.sign($A, $M, $K)"
+      - pattern: "subtle.sign($A, $K, $M)"
+      - pattern: "jwt.sign($P, $K)"
+      - pattern: "new SignJWT($P)"
+  - id: shl.js.q7.expiring_signature
+    languages: [javascript, typescript]
+    severity: INFO
+    message: expiring classical signature has bounded forge-later exposure
+    metadata: {shl_class: Q7, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: medium, shl_agility: [A1], shl_note: expiry bounds the useful lifetime of this classical signature}
+    pattern-either:
+      - pattern: "jwt.sign($P, $K, {expiresIn: $E, ...})"
+      - pattern: "new SignJWT($P).setExpirationTime($E)"
+  - id: shl.js.a1.jwt_fixed_algorithm
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: JWT algorithm is hardcoded
+    metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT configuration names a fixed classical algorithm}
+    pattern-regex: alg\s*:\s*['"](?:RS256|ES256|EdDSA)['"]
+  - id: shl.js.a2.fixed_signature_length
+    languages: [javascript, typescript]
+    severity: WARNING
+    message: fixed 64-byte signature length weakens algorithm agility
+    metadata: {shl_class: A2, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A2], shl_note: fixed signature length assumes Ed25519-shaped signatures}
+    pattern-regex: (?:sig|signature)\.length\s*={2,3}\s*64

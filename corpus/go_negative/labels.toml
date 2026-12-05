@@ -1,0 +1,25 @@
+
+[[forbid]]
+rule_id = "shl.go.q0.sha256_new"
+lookalike = """sha256.New()"""
+[[forbid]]
+rule_id = "shl.go.q1.md5_sha1_new"
+lookalike = """md5.New()"""
+[[forbid]]
+rule_id = "shl.go.q2.rsa_encrypt"
+lookalike = """rsa.EncryptOAEP($H, $R, $K, $M, $L)"""
+[[forbid]]
+rule_id = "shl.go.q2.x25519_exchange"
+lookalike = """ecdh.X25519().NewPrivateKey($K)"""
+[[forbid]]
+rule_id = "shl.go.q3.tls_classical_curves"
+lookalike = """tls.Config{CurvePreferences: []tls.CurveID{...}}"""
+[[forbid]]
+rule_id = "shl.go.q4.tls_hybrid_curve"
+lookalike = """tls.Config{CurvePreferences: []tls.CurveID{..., tls.X25519MLKEM768, ...}}"""
+[[forbid]]
+rule_id = "shl.go.q6.signatures"
+lookalike = """ed25519.Sign($K, $M)"""
+[[forbid]]
+rule_id = "shl.go.a1.jwt_fixed_algorithm"
+lookalike = """jwt.SigningMethodRS256"""

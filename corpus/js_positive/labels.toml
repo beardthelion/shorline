@@ -1,0 +1,17 @@
+
+[[expect]]
+rule_id = "shl.js.q0.node_sha256"
+[[expect]]
+rule_id = "shl.js.q1.node_md5_sha1"
+[[expect]]
+rule_id = "shl.js.q2.public_encrypt"
+[[expect]]
+rule_id = "shl.js.q2.ecdh_x25519"
+[[expect]]
+rule_id = "shl.js.q6.crypto_sign"
+[[expect]]
+rule_id = "shl.js.q7.expiring_signature"
+[[expect]]
+rule_id = "shl.js.a1.jwt_fixed_algorithm"
+[[expect]]
+rule_id = "shl.js.a2.fixed_signature_length"
