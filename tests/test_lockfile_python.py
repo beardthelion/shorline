@@ -34,3 +34,9 @@ test = ["pyjwt"]
     evidence = scan_python_lockfiles(tmp_path, load_scan_data()[1])
     scopes = {item.crate_name: item.scope for item in evidence}
     assert scopes == {"cryptography": "normal", "pyjwt": "dev"}
+
+
+def test_requirements_extras_are_normalized_to_base_package(tmp_path):
+    (tmp_path / "requirements.txt").write_text("PyJWT[crypto]==2.10.1\n")
+    evidence = scan_python_lockfiles(tmp_path, load_scan_data()[1])
+    assert [item.crate_name for item in evidence] == ["pyjwt"]

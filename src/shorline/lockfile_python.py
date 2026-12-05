@@ -68,7 +68,7 @@ def scan_python_lockfiles(scan_root: Path, catalog: Catalog) -> list[DependencyE
             except (OSError, UnicodeDecodeError) as exc:
                 raise LockfileParseError(f"cannot parse {path}: {exc}") from exc
             for number, line in enumerate(lines, 1):
-                match = re.match(r"^\s*([A-Za-z0-9_.-]+)\s*==\s*([^\s;#]+)", line)
+                match = re.match(r"^\s*([A-Za-z0-9_.-]+(?:\[[^\]]+\])?)\s*==\s*([^\s;#]+)", line)
                 if match:
                     packages[normalize_name(match.group(1))] = (match.group(2), number)
         dev_names = _dev_names(path.parent / "pyproject.toml")
