@@ -6,3 +6,4 @@ path = "src/lib.rs"
 
 [[forbid]]
 rule_id = "shl.rust.q7.ed25519_bounded_verify"
+lookalike = "expiry_window"

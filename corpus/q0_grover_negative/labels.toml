@@ -1,0 +1,19 @@
+[[forbid]]
+rule_id = "shl.rust.q0.sha256_constructor"
+lookalike = "sha2::Sha512::new"
+
+[[forbid]]
+rule_id = "shl.rust.q0.sha384_constructor"
+lookalike = "sha2::Sha512::new"
+
+[[forbid]]
+rule_id = "shl.rust.q0.xchacha20poly1305_constructor"
+lookalike = "XChaCha20Poly1305::new("
+
+[[forbid]]
+rule_id = "shl.rust.q0.hmac_sha256_use"
+lookalike = "Hmac<sha2::Sha512>"
+
+[[forbid]]
+rule_id = "shl.rust.q0.hkdf_sha256_use"
+lookalike = "hkdf_sha512"

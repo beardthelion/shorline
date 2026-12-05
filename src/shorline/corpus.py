@@ -71,15 +71,37 @@ def _matches(label: dict, finding: Finding) -> bool:
             expected_agility = [expected_agility]
         if not set(expected_agility).issubset(set(finding.agility)):
             return False
-    if "path" in label and not any(location.path == label["path"] for location in finding.locations):
-        return False
-    if "line" in label and not any(location.line == label["line"] for location in finding.locations):
-        return False
-    if "line_min" in label and not any(location.line >= label["line_min"] for location in finding.locations):
-        return False
-    if "line_max" in label and not any(location.line <= label["line_max"] for location in finding.locations):
-        return False
+    location_keys = {"path", "line", "line_min", "line_max"} & set(label)
+    if location_keys:
+        return any(
+            all(
+                (key != "path" or location.path == label[key])
+                and (key != "line" or location.line == label[key])
+                and (key != "line_min" or location.line >= label[key])
+                and (key != "line_max" or location.line <= label[key])
+                for key in location_keys
+            )
+            for location in finding.locations
+        )
     return True
+
+
+def _case_text(case: Path) -> str:
+    parts = []
+    for path in sorted(case.rglob("*")):
+        if path.is_file() and path.suffix in {".rs", ".toml"}:
+            try:
+                parts.append(path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError):
+                continue
+    return "\n".join(parts)
+
+
+def _constructive_negative(label: dict, case_text: str, fixed_twin_of: str | None) -> bool:
+    if fixed_twin_of is not None:
+        return True
+    lookalike = label.get("lookalike")
+    return isinstance(lookalike, str) and bool(lookalike) and lookalike in case_text
 
 
 def _label_text(label: dict) -> str:
@@ -92,6 +114,10 @@ def _validate_output_schema(case_name: str, result: ScanResult, failures: list[s
     except ImportError:
         return
     schemas = repository_root() / "tests" / "schemas"
+    if not schemas.is_dir():
+        schemas = Path(__file__).resolve().parents[2] / "tests" / "schemas"
+    if not schemas.is_dir():
+        return
     documents = [
         ("CBOM", json.loads(render_cbom(result)), schemas / "bom-1.6.schema.json"),
         ("SARIF", json.loads(render_sarif(result, include_info=True)), schemas / "sarif-schema-2.1.0.json"),
@@ -106,7 +132,7 @@ def _validate_output_schema(case_name: str, result: ScanResult, failures: list[s
 def _scan_case(case: Path) -> CaseReport:
     failures: list[str] = []
     try:
-        expect, forbid, _fixed_twin_of = _load_labels(case / "labels.toml")
+        expect, forbid, fixed_twin_of = _load_labels(case / "labels.toml")
         result = scan_target(case)
     except (CorpusError, OperationalError) as exc:
         return CaseReport(name=case.name, failures=(f"{case.name}: {exc}",))
@@ -114,7 +140,10 @@ def _scan_case(case: Path) -> CaseReport:
     for label in expect:
         if not any(_matches(label, finding) for finding in result.findings):
             failures.append(f"{case.name}: expected finding missing: {_label_text(label)}")
+    case_text = _case_text(case)
     for label in forbid:
+        if not _constructive_negative(label, case_text, fixed_twin_of):
+            failures.append(f"{case.name}: negative label does not identify exercised lookalike: {_label_text(label)}")
         if any(_matches(label, finding) for finding in result.findings):
             failures.append(f"{case.name}: forbidden finding present: {_label_text(label)}")
     for finding in result.findings:
@@ -159,9 +188,10 @@ def validate_corpus(corpus_dir: Path, max_workers: int | None = None, enforce_ru
             rule_id = label.get("rule_id")
             if rule_id in coverage:
                 coverage[rule_id]["positive"] = True
+        case_text = _case_text(case)
         for label in forbid:
             rule_id = label.get("rule_id")
-            if rule_id in coverage:
+            if rule_id in coverage and _constructive_negative(label, case_text, _fixed_twin_of):
                 coverage[rule_id]["negative"] = True
     by_name = {case.name: case for case in cases}
     for case_dir in case_dirs:

@@ -23,8 +23,8 @@ def test_corpus_validate_passes_matching_positive_and_negative(tmp_path):
     write_case(
         tmp_path,
         "sha1-negative",
-        "pub fn object_id() {\n    let value = 32;\n}\n",
-        '[[forbid]]\nrule_id = "shl.rust.q1.sha1_constructor"\n',
+        "// sha1::Sha1::new() is documentation only\npub fn object_id() {\n    let value = 32;\n}\n",
+        '[[forbid]]\nrule_id = "shl.rust.q1.sha1_constructor"\nlookalike = "sha1::Sha1::new()"\n',
     )
 
     report = validate_corpus(tmp_path, max_workers=2, enforce_rule_coverage=False)
@@ -70,3 +70,44 @@ def test_corpus_validate_fails_when_rule_fires_on_forbidden_fixed_twin(tmp_path)
     report = validate_corpus(tmp_path, max_workers=1, enforce_rule_coverage=False)
 
     assert any("forbidden finding present" in failure for failure in report.failures)
+
+
+def test_location_scoped_label_predicates_match_one_location():
+    from shorline.corpus import _matches
+    from shorline.models import Evidence, Finding, Location
+
+    finding = Finding(
+        id="finding",
+        rule_id="rule",
+        class_name="Q6",
+        agility=[],
+        exposure="forgery-later",
+        severity="medium",
+        confidence="medium",
+        algorithm="ed25519",
+        function="signature",
+        locations=[Location(path="src/a.rs", line=3), Location(path="src/b.rs", line=30)],
+        evidence=[Evidence(source="D3", location="src/a.rs:3", note="sign")],
+        context="undeclared",
+        refs=[],
+        note="sign",
+    )
+    label = {"path": "src/a.rs", "line_min": 10, "line_max": 40}
+
+    assert not _matches(label, finding)
+    label = {"path": "src/b.rs", "line_min": 10, "line_max": 40}
+    assert _matches(label, finding)
+
+
+def test_non_twin_negative_coverage_requires_exercised_lookalike(tmp_path):
+    write_case(
+        tmp_path,
+        "unrelated-negative",
+        "pub fn object_id() {\n    let value = 32;\n}\n",
+        '[[forbid]]\nrule_id = "shl.rust.q1.sha1_constructor"\n',
+    )
+
+    report = validate_corpus(tmp_path, max_workers=1, enforce_rule_coverage=False)
+
+    assert report.coverage["shl.rust.q1.sha1_constructor"]["negative"] is False
+    assert any("negative label does not identify exercised lookalike" in failure for failure in report.failures)

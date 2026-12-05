@@ -1,2 +1,3 @@
 [[forbid]]
 rule_id = "shl.rust.q5.did_key_ed25519_prefix"
+lookalike = "0xed, 0x01"
