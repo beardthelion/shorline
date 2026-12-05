@@ -111,3 +111,17 @@ def test_non_twin_negative_coverage_requires_exercised_lookalike(tmp_path):
 
     assert report.coverage["shl.rust.q1.sha1_constructor"]["negative"] is False
     assert any("negative label does not identify exercised lookalike" in failure for failure in report.failures)
+
+
+def test_negative_lookalike_marker_in_labels_file_does_not_count_as_exercised(tmp_path):
+    write_case(
+        tmp_path,
+        "self-referential-negative",
+        "pub fn object_id() {\n    let value = 32;\n}\n",
+        '[[forbid]]\nrule_id = "shl.rust.q1.sha1_constructor"\nlookalike = "sha1::Sha1::new()"\n',
+    )
+
+    report = validate_corpus(tmp_path, max_workers=1, enforce_rule_coverage=False)
+
+    assert report.coverage["shl.rust.q1.sha1_constructor"]["negative"] is False
+    assert any("negative label does not identify exercised lookalike" in failure for failure in report.failures)
