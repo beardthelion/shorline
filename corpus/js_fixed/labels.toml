@@ -1,2 +1,25 @@
-
 fixed_twin_of = "js_positive"
+
+[[forbid]]
+rule_id = "shl.js.q0.node_sha256"
+
+[[forbid]]
+rule_id = "shl.js.q1.node_md5_sha1"
+
+[[forbid]]
+rule_id = "shl.js.q2.public_encrypt"
+
+[[forbid]]
+rule_id = "shl.js.q2.ecdh_x25519"
+
+[[forbid]]
+rule_id = "shl.js.q6.crypto_sign"
+
+[[forbid]]
+rule_id = "shl.js.q7.expiring_signature"
+
+[[forbid]]
+rule_id = "shl.js.a1.jwt_fixed_algorithm"
+
+[[forbid]]
+rule_id = "shl.js.a2.fixed_signature_length"

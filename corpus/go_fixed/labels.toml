@@ -1,2 +1,25 @@
-
 fixed_twin_of = "go_positive"
+
+[[forbid]]
+rule_id = "shl.go.q0.sha256_new"
+
+[[forbid]]
+rule_id = "shl.go.q1.md5_sha1_new"
+
+[[forbid]]
+rule_id = "shl.go.q2.rsa_encrypt"
+
+[[forbid]]
+rule_id = "shl.go.q2.x25519_exchange"
+
+[[forbid]]
+rule_id = "shl.go.q3.tls_classical_curves"
+
+[[forbid]]
+rule_id = "shl.go.q4.tls_hybrid_curve"
+
+[[forbid]]
+rule_id = "shl.go.q6.signatures"
+
+[[forbid]]
+rule_id = "shl.go.a1.jwt_fixed_algorithm"

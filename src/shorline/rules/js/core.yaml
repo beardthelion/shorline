@@ -56,7 +56,7 @@ rules:
     severity: WARNING
     message: JWT algorithm is hardcoded
     metadata: {shl_class: A1, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A1], shl_note: JWT configuration names a fixed classical algorithm}
-    pattern-regex: alg\s*:\s*['"](?:RS256|ES256|EdDSA)['"]
+    pattern-regex: (?:alg|algorithm)\s*:\s*['"](?:RS256|ES256|EdDSA)['"]
   - id: shl.js.a2.fixed_signature_length
     languages: [javascript, typescript]
     severity: WARNING

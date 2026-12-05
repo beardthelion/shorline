@@ -1,2 +1,25 @@
-
 fixed_twin_of = "py_positive"
+
+[[forbid]]
+rule_id = "shl.python.q0.sha256"
+
+[[forbid]]
+rule_id = "shl.python.q1.md5_sha1"
+
+[[forbid]]
+rule_id = "shl.python.q2.x25519_exchange"
+
+[[forbid]]
+rule_id = "shl.python.q2.rsa_oaep_encrypt"
+
+[[forbid]]
+rule_id = "shl.python.q6.ed25519_sign"
+
+[[forbid]]
+rule_id = "shl.python.q6.jwt_encode"
+
+[[forbid]]
+rule_id = "shl.python.a1.jwt_fixed_algorithm"
+
+[[forbid]]
+rule_id = "shl.python.a2.fixed_signature_length"
