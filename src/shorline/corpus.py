@@ -89,7 +89,7 @@ def _matches(label: dict, finding: Finding) -> bool:
 def _case_text(case: Path) -> str:
     parts = []
     for path in sorted(case.rglob("*")):
-        if path.is_file() and path.suffix in {".rs", ".toml"}:
+        if path.is_file() and path.name != "labels.toml" and path.suffix in {".rs", ".toml"}:
             try:
                 parts.append(path.read_text(encoding="utf-8"))
             except (OSError, UnicodeDecodeError):
