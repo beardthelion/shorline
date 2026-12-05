@@ -13,4 +13,3 @@ rules:
     pattern-either:
       - pattern: "[0xed, 0x01]"
       - pattern: vec![0xed, 0x01]
-      - pattern-regex: 0xed\s*,\s*0x01

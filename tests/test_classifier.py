@@ -111,3 +111,68 @@ def test_dependency_evidence_uses_rule_crate_metadata():
     attach_dependency_evidence([finding], [dependency])
 
     assert any(item.source == "D1" for item in finding.evidence)
+
+
+def test_q7_overlap_suppresses_only_overlapping_q6_locations():
+    from shorline.classifier import suppress_bounded_signature_overlap
+    from shorline.models import Evidence, Finding, Location
+
+    def finding(rule_id, class_name, locations):
+        return Finding(
+            id=rule_id,
+            rule_id=rule_id,
+            class_name=class_name,
+            agility=[],
+            exposure="forgery-later",
+            severity="medium",
+            confidence="medium",
+            algorithm="ed25519",
+            function="signature",
+            locations=locations,
+            evidence=[Evidence(source="D3", location=f"src/lib.rs:{location.line}", note="sig") for location in locations],
+            context="undeclared",
+            refs=[],
+            note="sig",
+        )
+
+    q6 = finding(
+        "shl.rust.q6.ed25519_sign_longlived",
+        "Q6",
+        [Location(path="src/lib.rs", line=3), Location(path="src/lib.rs", line=8)],
+    )
+    q7 = finding("shl.rust.q7.ed25519_bounded_verify", "Q7", [Location(path="src/lib.rs", line=2, end_line=4)])
+
+    suppressed = suppress_bounded_signature_overlap([q6, q7])
+
+    assert len(suppressed) == 2
+    retained = next(finding for finding in suppressed if finding.class_name == "Q6")
+    assert [location.line for location in retained.locations] == [8]
+    assert [item.location for item in retained.evidence] == ["src/lib.rs:8"]
+
+
+def test_q7_overlap_does_not_suppress_different_path_or_algorithm():
+    from shorline.classifier import suppress_bounded_signature_overlap
+    from shorline.models import Evidence, Finding, Location
+
+    def finding(rule_id, class_name, path="src/lib.rs", algorithm="ed25519", line=3, end_line=None):
+        return Finding(
+            id=f"{rule_id}-{path}-{algorithm}",
+            rule_id=rule_id,
+            class_name=class_name,
+            agility=[],
+            exposure="forgery-later",
+            severity="medium",
+            confidence="medium",
+            algorithm=algorithm,
+            function="signature",
+            locations=[Location(path=path, line=line, end_line=end_line)],
+            evidence=[Evidence(source="D3", location=f"{path}:{line}", note="sig")],
+            context="undeclared",
+            refs=[],
+            note="sig",
+        )
+
+    q6 = finding("shl.rust.q6.ed25519_sign_longlived", "Q6", path="src/other.rs")
+    q7 = finding("shl.rust.q7.ed25519_bounded_verify", "Q7", end_line=4)
+
+    assert suppress_bounded_signature_overlap([q6, q7]) == [q6, q7]

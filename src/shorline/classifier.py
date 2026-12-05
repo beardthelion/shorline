@@ -126,17 +126,37 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
 
 def suppress_bounded_signature_overlap(findings: list[Finding]) -> list[Finding]:
     bounded = [finding for finding in findings if finding.class_name == "Q7"]
-    suppressed_ids = set()
+    retained: list[Finding] = []
     for finding in findings:
         if finding.class_name != "Q6":
+            retained.append(finding)
             continue
+        suppressed_locations = set()
         for other in bounded:
             if other.primary_path() != finding.primary_path() or other.algorithm != finding.algorithm:
                 continue
             for finding_location in finding.locations:
-                line = finding_location.line
                 for location in other.locations:
                     end = location.end_line or location.line
-                    if location.line <= line <= end:
-                        suppressed_ids.add(finding.id)
-    return [finding for finding in findings if finding.id not in suppressed_ids]
+                    if location.line <= finding_location.line <= end:
+                        suppressed_locations.add((finding_location.path, finding_location.line, finding_location.end_line))
+        if not suppressed_locations:
+            retained.append(finding)
+            continue
+        finding.locations = [
+            location
+            for location in finding.locations
+            if (location.path, location.line, location.end_line) not in suppressed_locations
+        ]
+        suppressed_keys = {(path, line) for path, line, _end_line in suppressed_locations}
+        finding.evidence = [
+            item
+            for item in finding.evidence
+            if item.source != "D3" or not any(
+                item.location.rpartition(":")[0] == path and item.location.rpartition(":")[2].isdigit() and int(item.location.rpartition(":")[2]) == line
+                for path, line in suppressed_keys
+            )
+        ]
+        if finding.locations:
+            retained.append(finding)
+    return retained

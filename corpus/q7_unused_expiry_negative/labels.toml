@@ -1,0 +1,8 @@
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_verify_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/lib.rs"
+
+[[forbid]]
+rule_id = "shl.rust.q7.ed25519_bounded_verify"

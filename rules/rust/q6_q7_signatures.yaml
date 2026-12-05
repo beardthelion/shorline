@@ -12,28 +12,11 @@ rules:
       shl_note: Ed25519 signature has no visible expiry or binding and must be treated as long-lived
     patterns:
       - pattern-either:
-          - pattern: |
-              let $KEY = ed25519_dalek::SigningKey::from_bytes(...);
-              ...
-              $KEY.sign(...);
-          - pattern: |
-              let $KEY = SigningKey::from_bytes(...);
-              ...
-              $KEY.sign(...);
-          - pattern: |
-              let $KEY = ed25519_dalek::SigningKey::generate(...);
-              ...
-              $KEY.sign(...);
-          - pattern: |
-              let $KEY = SigningKey::generate(...);
-              ...
-              $KEY.sign(...);
           - pattern: $KEY.sign(...)
           - pattern: $KEY.sign_b64(...)
       - metavariable-regex:
           metavariable: $KEY
           regex: (?i).*(keypair|signing_key|issuer|key).*
-      - pattern-not-regex: '(?i)(expiry|expires|max_age|window|nonce|\bexp\b)'
 
   - id: shl.rust.q6.ed25519_verify_longlived
     languages: [rust]
@@ -48,28 +31,11 @@ rules:
       shl_note: Ed25519 verification has no visible expiry or binding and must be treated as long-lived
     patterns:
       - pattern-either:
-          - pattern: |
-              let $KEY = ed25519_dalek::VerifyingKey::from_bytes(...);
-              ...
-              $KEY.verify(...);
-          - pattern: |
-              let $KEY = ed25519_dalek::VerifyingKey::from_bytes(...).unwrap();
-              ...
-              $KEY.verify(...);
-          - pattern: |
-              let $KEY = VerifyingKey::from_bytes(...);
-              ...
-              $KEY.verify(...);
-          - pattern: |
-              let $KEY = VerifyingKey::from_bytes(...).unwrap();
-              ...
-              $KEY.verify(...);
           - pattern: $KEY.verify(...)
           - pattern: $KEY.verify_strict(...)
       - metavariable-regex:
           metavariable: $KEY
           regex: (?i).*(verifying_key|key|vk).*
-      - pattern-not-regex: '(?i)(expiry|expires|max_age|window|nonce|\bexp\b)'
 
   - id: shl.rust.q7.ed25519_bounded_verify
     languages: [rust]
@@ -81,20 +47,56 @@ rules:
       shl_function: signature
       shl_confidence: medium
       shl_crate: ed25519-dalek
-      shl_note: Ed25519 signature appears time-bounded; confirm the expiry or replay window is enforced
+      shl_note: Ed25519 signature appears time-bounded because expiry or replay-window enforcement precedes the operation
     patterns:
       - pattern-either:
-          - pattern: |
-              let $BOUND = ...;
-              ...
-              $KEY.verify(...);
-          - pattern: |
-              let $BOUND = ...;
-              ...
-              $KEY.sign(...);
-      - metavariable-regex:
-          metavariable: $BOUND
-          regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - pattern: $KEY.verify(...)
+          - pattern: $KEY.verify_strict(...)
+          - pattern: $KEY.sign(...)
+          - pattern: $KEY.sign_b64(...)
+      - pattern-either:
+          - patterns:
+              - pattern-inside: |
+                  if $NOW > $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $NOW >= $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $BOUND < $NOW { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $BOUND <= $NOW { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(exp|expiry|expires|max_age|window|nonce).*
+          - patterns:
+              - pattern-inside: |
+                  if $AGE > $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(max_age|window).*
+          - patterns:
+              - pattern-inside: |
+                  if $AGE >= $BOUND { ... }
+                  ...
+              - metavariable-regex:
+                  metavariable: $BOUND
+                  regex: (?i).*(max_age|window).*
 
   - id: shl.rust.q8.external_secp256k1_sign
     languages: [rust]
