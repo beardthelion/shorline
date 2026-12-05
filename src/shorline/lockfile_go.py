@@ -71,8 +71,9 @@ def _go_tls_used(root: Path) -> bool:
         if any(part in {".git", "vendor"} for part in path.parts) or path.is_symlink():
             continue
         try:
-            if '"crypto/tls"' in path.read_text(encoding="utf-8"):
-                return True
+            for line in path.read_text(encoding="utf-8").splitlines():
+                if '"crypto/tls"' in line.split("//", 1)[0]:
+                    return True
         except (OSError, UnicodeDecodeError):
             continue
     return False

@@ -1,8 +1,8 @@
 from __future__ import annotations
 
 import json
-from urllib.parse import quote
 from collections import defaultdict
+from urllib.parse import quote
 
 from shorline.models import Finding, InventoryItem, ScanResult
 
@@ -11,7 +11,10 @@ PURL_TYPE = {"rust": "cargo", "go": "golang", "npm": "npm", "pypi": "pypi"}
 
 def package_purl(ecosystem: str, name: str, version: str | None) -> str:
     safe = "/" if ecosystem in {"go", "npm"} else ""
-    return f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{quote(name, safe=safe)}@{version or 'unknown'}"
+    encoded_name = quote(name, safe=safe)
+    if not version:
+        return f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{encoded_name}"
+    return f"pkg:{PURL_TYPE.get(ecosystem, 'cargo')}/{encoded_name}@{quote(version, safe='')}"
 
 PRIMITIVE_BY_FUNCTION = {
     "key-establishment": "key-agree",
@@ -157,7 +160,7 @@ def render_cbom(result: ScanResult) -> str:
         if item.crate is not None:
             grouped_libraries[(item.crate, item.version, item.ecosystem)].append(item)
     for (crate, version, ecosystem), items in sorted(grouped_libraries.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2])):
-        bom_ref = f"library:{crate}:{version or 'unknown'}"
+        bom_ref = f"library:{crate}:{version or 'unknown'}" if ecosystem == "rust" else f"library:{ecosystem}:{crate}:{version or 'unknown'}"
         locations = []
         seen_locations = set()
         for item in items:
@@ -223,7 +226,7 @@ def render_cbom(result: ScanResult) -> str:
                 ecosystem=ecosystem,
                 finding=None,
                 registry_entries=result.registry_entries,
-                bom_ref=f"crypto-inventory:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}",
+                bom_ref=(f"crypto-inventory:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}" if ecosystem == "rust" else f"crypto-inventory:{ecosystem}:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}"),
             )
         )
 

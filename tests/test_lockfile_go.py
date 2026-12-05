@@ -49,3 +49,11 @@ def test_go_sum_supplements_catalog_versions(tmp_path):
     evidence, providers = scan_go_lockfiles(tmp_path, catalog())
     assert [item.crate_name for item in evidence] == ["github.com/golang-jwt/jwt/v5", "golang.org/x/crypto"]
     assert providers == []
+
+
+def test_tls_comment_does_not_create_provider_evidence(tmp_path):
+    (tmp_path / "go.mod").write_text("module example.com/x\n\ngo 1.24\n")
+    (tmp_path / "main.go").write_text('package main\n// import _ "crypto/tls"\n')
+    evidence, providers = scan_go_lockfiles(tmp_path, catalog())
+    assert evidence == []
+    assert providers == []

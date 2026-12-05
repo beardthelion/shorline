@@ -78,9 +78,11 @@ def run_semgrep(scan_root: Path, rules_dir: Path | list[Path], timeout_seconds: 
         "--disable-version-check",
         "--no-rewrite-rule-ids",
         "--no-git-ignore",
-        *sum((["--config", str(path)] for path in ([rules_dir] if isinstance(rules_dir, Path) else rules_dir)), []),
-        str(scan_root),
     ]
+    rule_paths = [rules_dir] if isinstance(rules_dir, Path) else rules_dir
+    for rule_path in rule_paths:
+        command.extend(["--config", str(rule_path)])
+    command.append(str(scan_root))
     try:
         completed = subprocess.run(command, shell=False, capture_output=True, text=True, timeout=timeout_seconds, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:

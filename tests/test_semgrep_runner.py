@@ -55,8 +55,11 @@ def test_run_semgrep_disables_version_check(monkeypatch, tmp_path):
 
     monkeypatch.setattr(subprocess, "run", complete)
 
-    assert run_semgrep(tmp_path, tmp_path) == []
+    assert run_semgrep(tmp_path, [tmp_path / "one", tmp_path / "two"]) == []
     assert "--disable-version-check" in commands[0]
+    assert commands[0].count("--config") == 2
+    assert str(tmp_path / "one") in commands[0]
+    assert str(tmp_path / "two") in commands[0]
 
 
 def test_semgrep_exit_zero_with_analysis_errors_is_incomplete(monkeypatch, tmp_path):
