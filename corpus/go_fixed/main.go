@@ -9,4 +9,5 @@ func f() {
  _ = hybridKemEncapsulate()
  _ = mlDsaSign(nil, nil)
  _ = negotiatedSigningMethod()
+ if len(sig) <= 2048 {}
 }

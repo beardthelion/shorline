@@ -9,3 +9,4 @@ var examples = []string{
  "ed25519.Sign($K, $M)",
  "jwt.SigningMethodRS256",
 }
+var examples2 = []string{"len(sig) == 64"}

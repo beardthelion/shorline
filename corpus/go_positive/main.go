@@ -17,4 +17,5 @@ func f() {
  _ = tls.Config{CurvePreferences: []tls.CurveID{tls.X25519MLKEM768}}
  _ = ed25519.Sign(nil, nil)
  _ = jwt.SigningMethodRS256
+ if len(sig) == 64 {}
 }

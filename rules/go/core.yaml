@@ -64,3 +64,11 @@ rules:
       - pattern: "jwt.SigningMethodRS256"
       - pattern: "jwt.SigningMethodES256"
       - pattern: "jwt.SigningMethodEdDSA"
+  - id: shl.go.a2.fixed_signature_length
+    languages: [go]
+    severity: WARNING
+    message: fixed 64-byte signature length weakens algorithm agility
+    metadata: {shl_class: A2, shl_algorithm: unresolved-crypto, shl_function: signature, shl_confidence: high, shl_agility: [A2], shl_note: fixed signature length assumes Ed25519-shaped signatures}
+    pattern-either:
+      - pattern: "len(sig) == 64"
+      - pattern: "len(signature) == 64"

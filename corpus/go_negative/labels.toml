@@ -23,3 +23,7 @@ lookalike = """ed25519.Sign($K, $M)"""
 [[forbid]]
 rule_id = "shl.go.a1.jwt_fixed_algorithm"
 lookalike = """jwt.SigningMethodRS256"""
+
+[[forbid]]
+rule_id = "shl.go.a2.fixed_signature_length"
+lookalike = "len(sig) == 64"
