@@ -1,34 +1,34 @@
 [[expect]]
 rule_id = "shl.rust.a1.hardcoded_alg"
-class = "Q10"
+class = "A1"
 algorithm = "unresolved-crypto"
 path = "src/lib.rs"
 agility = ["A1"]
 
 [[expect]]
 rule_id = "shl.rust.a2.fixed_signature_or_key_length"
-class = "Q10"
+class = "A2"
 algorithm = "unresolved-crypto"
 path = "src/lib.rs"
 agility = ["A2"]
 
 [[expect]]
 rule_id = "shl.rust.a2.fixed_base64_signature_length"
-class = "Q10"
+class = "A2"
 algorithm = "ed25519"
 path = "src/lib.rs"
 agility = ["A2"]
 
 [[expect]]
 rule_id = "shl.rust.a3.identifier_length_cap"
-class = "Q10"
+class = "A3"
 algorithm = "unresolved-crypto"
 path = "src/lib.rs"
 agility = ["A3"]
 
 [[expect]]
 rule_id = "shl.rust.a5.public_concrete_ed25519_key"
-class = "Q10"
+class = "A5"
 algorithm = "ed25519"
 path = "src/lib.rs"
 agility = ["A5"]

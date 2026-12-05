@@ -70,12 +70,76 @@ def _occurrences(item: InventoryItem) -> list[dict[str, object]]:
     return occurrences
 
 
-def render_cbom(result: ScanResult) -> str:
-    findings_by_key: dict[tuple[str, str | None], list[Finding]] = defaultdict(list)
-    for finding in result.findings:
-        inventory = next((item for item in result.inventory if item.algorithm == finding.algorithm and item.locations == finding.locations), None)
-        findings_by_key[(finding.algorithm, inventory.crate if inventory else None)].append(finding)
+def _inventory_matches(item: InventoryItem, finding: Finding) -> bool:
+    return item.algorithm == finding.algorithm and any(
+        item_location.path == location.path and item_location.line == location.line
+        for item_location in item.locations
+        for location in finding.locations
+    )
 
+
+def _algorithm_properties(
+    function: str,
+    finding: Finding | None,
+    registry_entries: dict[str, object],
+    algorithm: str,
+) -> dict[str, object]:
+    entry = registry_entries.get(algorithm)
+    registry_function = getattr(entry, "function", None)
+    properties: dict[str, object] = {
+        "primitive": PRIMITIVE_BY_FUNCTION.get(str(registry_function or function), "other"),
+    }
+    for registry_name, cbom_name in (
+        ("parameter_set", "parameterSetIdentifier"),
+        ("curve", "curve"),
+        ("classical_security_level", "classicalSecurityLevel"),
+        ("nist_quantum_security_level", "nistQuantumSecurityLevel"),
+    ):
+        value = getattr(entry, registry_name, None)
+        if value is not None:
+            properties[cbom_name] = value
+    if finding is not None:
+        functions = _crypto_functions(finding)
+        if functions:
+            properties["cryptoFunctions"] = functions
+    return properties
+
+
+def _crypto_component(
+    *,
+    algorithm: str,
+    function: str,
+    locations: list,
+    crate: str | None,
+    version: str | None,
+    finding: Finding | None,
+    registry_entries: dict[str, object],
+    bom_ref: str,
+) -> dict[str, object]:
+    is_protocol = finding is not None and finding.class_name in {"Q3", "Q4"}
+    crypto_properties: dict[str, object] = {"assetType": "protocol" if is_protocol else "algorithm"}
+    if is_protocol:
+        crypto_properties["protocolProperties"] = {"type": "tls"}
+    else:
+        crypto_properties["algorithmProperties"] = _algorithm_properties(function, finding, registry_entries, algorithm)
+    item = InventoryItem(algorithm=algorithm, function=function, locations=locations, crate=crate, version=version)
+    component: dict[str, object] = {
+        "type": "cryptographic-asset",
+        "bom-ref": bom_ref,
+        "name": algorithm,
+        "cryptoProperties": crypto_properties,
+        "evidence": {"occurrences": _occurrences(item)},
+    }
+    properties = _properties(finding)
+    if finding is not None:
+        properties.append({"name": "shorline:finding_id", "value": finding.id})
+        properties.sort(key=lambda item: item["name"])
+    if properties:
+        component["properties"] = properties
+    return component
+
+
+def render_cbom(result: ScanResult) -> str:
     components: list[dict[str, object]] = []
     grouped_libraries: dict[tuple[str, str | None], list[InventoryItem]] = defaultdict(list)
     for item in result.inventory:
@@ -102,44 +166,52 @@ def render_cbom(result: ScanResult) -> str:
             }
         )
 
-    grouped_inventory: dict[tuple[str, str | None, str | None], list[InventoryItem]] = defaultdict(list)
-    for item in result.inventory:
-        grouped_inventory[(item.algorithm, item.crate, item.version)].append(item)
+    consumed_inventory: set[int] = set()
+    for finding in sorted(result.findings, key=lambda item: item.sort_key()):
+        inventory_index = next(
+            (index for index, item in enumerate(result.inventory) if index not in consumed_inventory and _inventory_matches(item, finding)),
+            None,
+        )
+        inventory = result.inventory[inventory_index] if inventory_index is not None else None
+        if inventory_index is not None:
+            consumed_inventory.add(inventory_index)
+        crate = finding.crate or (inventory.crate if inventory else None)
+        version = inventory.version if inventory else None
+        components.append(
+            _crypto_component(
+                algorithm=finding.algorithm,
+                function=finding.function,
+                locations=finding.locations,
+                crate=crate,
+                version=version,
+                finding=finding,
+                registry_entries=result.registry_entries,
+                bom_ref=f"crypto:{finding.id}",
+            )
+        )
 
-    for (algorithm, crate, version), items in sorted(grouped_inventory.items(), key=lambda item: (item[0][0], item[0][1] or "", item[0][2] or "")):
+    grouped_inventory: dict[tuple[str, str | None, str | None, str], list[InventoryItem]] = defaultdict(list)
+    for index, item in enumerate(result.inventory):
+        if index not in consumed_inventory:
+            grouped_inventory[(item.algorithm, item.crate, item.version, item.function)].append(item)
+
+    for (algorithm, crate, version, function), items in sorted(
+        grouped_inventory.items(),
+        key=lambda item: (item[0][0], item[0][1] or "", item[0][2] or "", item[0][3]),
+    ):
         locations = [location for item in items for location in item.locations]
-        related_findings = findings_by_key.get((algorithm, crate), [])
-        primary = related_findings[0] if related_findings else None
-        pseudo_item = InventoryItem(algorithm=algorithm, function=items[0].function, locations=locations, crate=crate, version=version)
-        is_protocol = primary is not None and primary.class_name in {"Q3", "Q4"}
-        crypto_properties: dict[str, object] = {"assetType": "protocol" if is_protocol else "algorithm"}
-        if is_protocol:
-            crypto_properties["protocolProperties"] = {"type": "tls"}
-        else:
-            algorithm_properties: dict[str, object] = {
-                "primitive": PRIMITIVE_BY_FUNCTION.get(items[0].function, "other"),
-                "executionEnvironment": "software-plain-ram",
-                "implementationPlatform": "generic",
-            }
-            if primary is not None:
-                functions = _crypto_functions(primary)
-                if functions:
-                    algorithm_properties["cryptoFunctions"] = functions
-                if primary.algorithm.startswith(("rsa", "ecdsa", "ed", "x25519", "x448", "ecdh", "finite-field", "ecies")):
-                    algorithm_properties["nistQuantumSecurityLevel"] = 0
-            crypto_properties["algorithmProperties"] = algorithm_properties
-        bom_ref = f"crypto:{algorithm}:{crate or 'source'}:{version or 'unversioned'}"
-        component: dict[str, object] = {
-            "type": "cryptographic-asset",
-            "bom-ref": bom_ref,
-            "name": algorithm,
-            "cryptoProperties": crypto_properties,
-            "evidence": {"occurrences": _occurrences(pseudo_item)},
-        }
-        properties = _properties(primary)
-        if properties:
-            component["properties"] = properties
-        components.append(component)
+        components.append(
+            _crypto_component(
+                algorithm=algorithm,
+                function=function,
+                locations=locations,
+                crate=crate,
+                version=version,
+                finding=None,
+                registry_entries=result.registry_entries,
+                bom_ref=f"crypto-inventory:{algorithm}:{crate or 'source'}:{version or 'unversioned'}:{function}",
+            )
+        )
 
     document = {
         "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",

@@ -4,7 +4,7 @@ rules:
     severity: WARNING
     message: hardcoded signature algorithm tag
     metadata:
-      shl_class: Q10
+      shl_class: A1
       shl_algorithm: unresolved-crypto
       shl_function: other
       shl_agility: A1
@@ -17,7 +17,7 @@ rules:
     severity: WARNING
     message: fixed classical signature or key length check
     metadata:
-      shl_class: Q10
+      shl_class: A2
       shl_algorithm: unresolved-crypto
       shl_function: other
       shl_agility: A2
@@ -38,7 +38,7 @@ rules:
     severity: WARNING
     message: fixed base64url Ed25519 signature length
     metadata:
-      shl_class: Q10
+      shl_class: A2
       shl_algorithm: ed25519
       shl_function: signature
       shl_agility: A2
@@ -57,7 +57,7 @@ rules:
     severity: WARNING
     message: identifier length cap can reject post-quantum keys
     metadata:
-      shl_class: Q10
+      shl_class: A3
       shl_algorithm: unresolved-crypto
       shl_function: other
       shl_agility: A3
@@ -80,7 +80,7 @@ rules:
     severity: WARNING
     message: signed data structure may lack enforced algorithm tagging
     metadata:
-      shl_class: Q10
+      shl_class: A4
       shl_algorithm: unresolved-crypto
       shl_function: signature
       shl_agility: A4

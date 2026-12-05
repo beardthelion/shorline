@@ -49,15 +49,37 @@ def _result(finding: Finding) -> dict[str, object]:
             }
         )
     related = []
-    for index, evidence in enumerate(finding.evidence[1:], start=1):
-        path = evidence.location.rsplit(":", 1)[0]
+    related_id = 1
+    for location in finding.locations[1:]:
+        region: dict[str, object] = {"startLine": location.line}
+        if location.end_line is not None:
+            region["endLine"] = location.end_line
+        if location.snippet:
+            region["snippet"] = {"text": location.snippet[:500]}
         related.append(
             {
-                "id": index,
-                "message": {"text": evidence.note},
-                "physicalLocation": {"artifactLocation": {"uri": path}},
+                "id": related_id,
+                "message": {"text": "additional finding location"},
+                "physicalLocation": {
+                    "artifactLocation": {"uri": location.path},
+                    "region": region,
+                },
             }
         )
+        related_id += 1
+    for evidence in finding.evidence[1:]:
+        path, _sep, line_text = evidence.location.rpartition(":")
+        physical: dict[str, object] = {"artifactLocation": {"uri": path}}
+        if line_text.isdigit():
+            physical["region"] = {"startLine": int(line_text)}
+        related.append(
+            {
+                "id": related_id,
+                "message": {"text": evidence.note},
+                "physicalLocation": physical,
+            }
+        )
+        related_id += 1
     return {
         "ruleId": _rule_id(finding),
         "level": LEVEL_BY_SEVERITY.get(finding.severity, "note"),

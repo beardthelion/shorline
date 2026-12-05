@@ -4,7 +4,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 SEVERITY_RANK = {"high": 0, "medium": 1, "low": 2, "info": 3}
-CLASS_RANK = {name: index for index, name in enumerate(["Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10"])}
+CLASS_RANK = {name: index for index, name in enumerate(["Q0", "Q1", "Q2", "Q3", "Q4", "Q5", "Q6", "Q7", "Q8", "Q9", "Q10", "A1", "A2", "A3", "A4", "A5", "A6", "A7", "A8"])}
 
 
 @dataclass(frozen=True)
@@ -119,6 +119,7 @@ class ScanResult:
     context_declared: bool = False
     findings: list[Finding] = field(default_factory=list)
     inventory: list[InventoryItem] = field(default_factory=list)
+    registry_entries: dict[str, Any] = field(default_factory=dict)
 
     def summary(self) -> dict[str, int]:
         counts = {

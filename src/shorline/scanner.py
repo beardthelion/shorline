@@ -217,4 +217,5 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         scan_root=str(scan_root),
         findings=findings,
         inventory=inventory,
+        registry_entries=registry.entries,
     )

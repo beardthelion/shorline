@@ -7,6 +7,7 @@ from shorline.emitters.cbom import render_cbom
 from shorline.emitters.human import render_human
 from shorline.emitters.sarif import render_sarif
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
+from shorline.registry import load_registry
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -36,6 +37,7 @@ def sample_result() -> ScanResult:
         context_declared=True,
         findings=[finding],
         inventory=[InventoryItem(algorithm="x25519", function="key-establishment", locations=[location], crate="crypto_box", version="0.10.0")],
+        registry_entries=load_registry(ROOT / "data" / "registry.toml").entries,
     )
 
 
@@ -141,3 +143,77 @@ def test_cbom_emits_one_library_component_per_crate_version():
     validate(instance, ROOT / "tests" / "schemas" / "bom-1.6.schema.json")
     libraries = [component for component in instance["components"] if component.get("type") == "library" and component["name"] == "ring"]
     assert len(libraries) == 1
+
+
+def test_sarif_emits_agility_rule_identity():
+    result = sample_result()
+    result.findings[0].class_name = "A1"
+    result.findings[0].rule_id = "shl.rust.a1.hardcoded_alg"
+    result.findings[0].agility = ["A1"]
+
+    instance = json.loads(render_sarif(result))
+
+    assert instance["runs"][0]["results"][0]["ruleId"] == "SHL-A1"
+    assert instance["runs"][0]["tool"]["driver"]["rules"][0]["id"] == "SHL-A1"
+
+
+def test_sarif_related_locations_keep_line_regions():
+    result = sample_result()
+    result.findings[0].locations.append(Location(path="src/other.rs", line=44, end_line=45))
+
+    instance = json.loads(render_sarif(result))
+    related = instance["runs"][0]["results"][0]["relatedLocations"]
+
+    assert any(
+        item["physicalLocation"]["artifactLocation"]["uri"] == "src/other.rs"
+        and item["physicalLocation"]["region"]["startLine"] == 44
+        and item["physicalLocation"]["region"]["endLine"] == 45
+        for item in related
+    )
+
+
+def test_cbom_uses_registry_facts_and_omits_unobserved_platform_facts():
+    from shorline.registry import load_registry
+
+    result = sample_result()
+    result.registry_entries = load_registry(ROOT / "data" / "registry.toml").entries
+
+    instance = json.loads(render_cbom(result))
+    asset = next(component for component in instance["components"] if component["type"] == "cryptographic-asset")
+    properties = asset["cryptoProperties"]["algorithmProperties"]
+
+    assert properties["curve"] == "Curve25519"
+    assert properties["classicalSecurityLevel"] == 128
+    assert properties["nistQuantumSecurityLevel"] == 0
+    assert "executionEnvironment" not in properties
+    assert "implementationPlatform" not in properties
+
+
+def test_cbom_does_not_merge_incompatible_findings_for_one_algorithm():
+    result = sample_result()
+    first = result.findings[0]
+    second = Finding(
+        id="shl-fedcba9876543210",
+        rule_id="shl.rust.q2.other_x25519",
+        class_name="Q2",
+        agility=[],
+        exposure="hndl",
+        severity="low",
+        confidence="medium",
+        algorithm="x25519",
+        function="key-establishment",
+        locations=[Location(path="src/other.rs", line=8)],
+        evidence=[Evidence(source="D3", location="src/other.rs:8", note="other seal")],
+        context="undeclared",
+        refs=[],
+        note="other x25519 use",
+    )
+    result.findings.append(second)
+    result.inventory.append(InventoryItem(algorithm="x25519", function="key-establishment", locations=second.locations))
+
+    instance = json.loads(render_cbom(result))
+    assets = [component for component in instance["components"] if component["type"] == "cryptographic-asset" and component["name"] == "x25519"]
+
+    assert len(assets) == 2
+    assert {asset["bom-ref"] for asset in assets} == {"crypto:shl-0123456789abcdef", "crypto:shl-fedcba9876543210"}
+    assert {prop["value"] for asset in assets for prop in asset.get("properties", []) if prop["name"] == "shorline:severity"} == {"high", "low"}

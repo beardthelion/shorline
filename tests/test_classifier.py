@@ -176,3 +176,35 @@ def test_q7_overlap_does_not_suppress_different_path_or_algorithm():
     q7 = finding("shl.rust.q7.ed25519_bounded_verify", "Q7", end_line=4)
 
     assert suppress_bounded_signature_overlap([q6, q7]) == [q6, q7]
+
+
+def test_pure_agility_match_is_first_class_a_finding():
+    from pathlib import Path
+
+    from shorline.classifier import finding_from_match
+    from shorline.registry import load_registry
+    from shorline.semgrep_runner import SemgrepMatch
+
+    registry = load_registry(Path("data/registry.toml"))
+    match = SemgrepMatch(
+        rule_id="shl.rust.a1.hardcoded_alg",
+        path="src/lib.rs",
+        line=3,
+        end_line=3,
+        snippet="alg = \"ed25519\"",
+        message="hardcoded signature algorithm tag",
+        metadata={
+            "shl_class": "A1",
+            "shl_algorithm": "unresolved-crypto",
+            "shl_function": "other",
+            "shl_agility": "A1",
+            "shl_confidence": "medium",
+            "shl_note": "hardcoded algorithm tag assumes one signature algorithm",
+        },
+    )
+
+    finding = finding_from_match(match, registry)
+
+    assert finding.class_name == "A1"
+    assert finding.agility == ["A1"]
+    assert finding.exposure == "none"

@@ -17,6 +17,14 @@ DEFAULT_SEVERITY = {
     "Q8": "low",
     "Q9": "low",
     "Q10": "low",
+    "A1": "low",
+    "A2": "low",
+    "A3": "low",
+    "A4": "low",
+    "A5": "low",
+    "A6": "low",
+    "A7": "low",
+    "A8": "low",
 }
 
 DEFAULT_EXPOSURE = {
@@ -31,6 +39,14 @@ DEFAULT_EXPOSURE = {
     "Q8": "external",
     "Q9": "pq-only",
     "Q10": "undetermined",
+    "A1": "none",
+    "A2": "none",
+    "A3": "none",
+    "A4": "none",
+    "A5": "none",
+    "A6": "none",
+    "A7": "none",
+    "A8": "none",
 }
 
 

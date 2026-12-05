@@ -4,7 +4,7 @@ rules:
     severity: WARNING
     message: public API exposes a concrete Ed25519 key type
     metadata:
-      shl_class: Q10
+      shl_class: A5
       shl_algorithm: ed25519
       shl_function: signature
       shl_agility: A5
@@ -18,7 +18,7 @@ rules:
     severity: WARNING
     message: signed container appears to hold exactly one signature
     metadata:
-      shl_class: Q10
+      shl_class: A6
       shl_algorithm: unresolved-crypto
       shl_function: signature
       shl_agility: A6
