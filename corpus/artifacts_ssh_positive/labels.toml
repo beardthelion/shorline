@@ -1,0 +1,11 @@
+[[expect]]
+rule_id = "shl.artifact.q5.openssh_public_key.ed25519"
+class = "Q5"
+algorithm = "ed25519"
+path = "authorized_keys"
+
+[[expect]]
+rule_id = "shl.artifact.q5.openssh_public_key.rsa_sign"
+class = "Q5"
+algorithm = "rsa-sign"
+path = "authorized_keys"

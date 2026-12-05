@@ -14,8 +14,8 @@ from shorline.models import Finding, ScanResult
 from shorline.scanner import OperationalError, repository_root, scan_target
 
 CONFIDENCE_AT_LEAST_MEDIUM = {"high", "medium"}
-CORPUS_SUFFIXES = {".rs", ".toml", ".go", ".js", ".ts", ".jsx", ".tsx", ".py", ".json", ".txt", ".lock"}
-CORPUS_FILENAMES = {"go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "requirements.txt"}
+CORPUS_SUFFIXES = {".rs", ".toml", ".go", ".js", ".ts", ".jsx", ".tsx", ".py", ".json", ".txt", ".lock", ".pem", ".crt", ".cer", ".key", ".der", ".pub", ".conf", ".cfg", ".cnf", ".yaml", ".yml"}
+CORPUS_FILENAMES = {"go.mod", "go.sum", "package-lock.json", "pnpm-lock.yaml", "requirements.txt", "authorized_keys", "known_hosts"}
 
 
 class CorpusError(Exception):

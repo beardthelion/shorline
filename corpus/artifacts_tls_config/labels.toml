@@ -1,0 +1,36 @@
+[[expect]]
+rule_id = "shl.artifact.q3.tls_config.x25519"
+class = "Q3"
+algorithm = "x25519"
+path = "nginx.conf"
+agility = "A7"
+
+[[expect]]
+rule_id = "shl.artifact.q3.tls_config.ecdh_p256"
+class = "Q3"
+algorithm = "ecdh-p256"
+path = "nginx.conf"
+agility = "A7"
+
+[[expect]]
+rule_id = "shl.artifact.q1.tls_config.unresolved_crypto"
+class = "Q1"
+path = "haproxy.cfg"
+
+[[expect]]
+rule_id = "shl.artifact.q1.tls_config.3des"
+class = "Q1"
+algorithm = "3des"
+path = "haproxy.cfg"
+
+[[expect]]
+rule_id = "shl.artifact.q1.tls_config.rc4"
+class = "Q1"
+algorithm = "rc4"
+path = "haproxy.cfg"
+
+[[expect]]
+rule_id = "shl.artifact.q1.tls_config.sha1"
+class = "Q1"
+algorithm = "sha1"
+path = "haproxy.cfg"

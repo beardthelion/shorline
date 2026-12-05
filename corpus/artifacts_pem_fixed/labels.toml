@@ -1,0 +1,16 @@
+fixed_twin_of = "artifacts_pem_positive"
+
+[[expect]]
+rule_id = "shl.artifact.q0.public_key.ml_dsa_44"
+class = "Q0"
+algorithm = "ml-dsa-44"
+path = "identity.pem"
+
+[[forbid]]
+rule_id = "shl.artifact.q6.certificate.rsa_sign"
+
+[[forbid]]
+rule_id = "shl.artifact.q5.public_key.ecdsa_p256"
+
+[[forbid]]
+rule_id = "shl.artifact.q5.private_key.ed25519"

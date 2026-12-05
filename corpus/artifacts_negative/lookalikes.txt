@@ -1,0 +1,6 @@
+-----BEGIN CERTIFICATE-----
+ssh-ed25519 AAAA invalid-key-material
+ssl_ecdh_curve X25519:prime256v1;
+Groups = X25519MLKEM768:X25519
+ssl-default-bind-ciphers RC4-SHA
+RSA-2048

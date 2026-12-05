@@ -210,3 +210,23 @@ global
 
     assert {item.algorithm for item in q1} >= {"3des", "rc4", "unresolved-crypto"}
     assert all(item.severity == "low" for item in q1)
+
+
+def test_policy_surface_globs_apply_to_artifact_paths(tmp_path):
+    certs = tmp_path / "certs"
+    certs.mkdir()
+    ed_blob = ssh_string(b"ssh-ed25519") + ssh_string(b"\x01" * 32)
+    (certs / "host.pub").write_text("ssh-ed25519 " + base64.b64encode(ed_blob).decode() + " host\n")
+    policy = tmp_path / "shorline.toml"
+    policy.write_text('''[[surfaces]]
+name = "rotatable host identity"
+paths = ["certs/**"]
+identity_rotatable = true
+''')
+
+    from shorline.policy import apply_policy
+    result = apply_policy(scan_target(tmp_path), policy_path=policy, baseline_path=None, as_of=None)
+    finding = next(item for item in result.findings if item.algorithm == "ed25519")
+
+    assert finding.context == "declared"
+    assert finding.severity == "low"

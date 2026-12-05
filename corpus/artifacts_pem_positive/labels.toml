@@ -1,0 +1,17 @@
+[[expect]]
+rule_id = "shl.artifact.q6.certificate.rsa_sign"
+class = "Q6"
+algorithm = "rsa-sign"
+path = "server.crt"
+
+[[expect]]
+rule_id = "shl.artifact.q5.public_key.ecdsa_p256"
+class = "Q5"
+algorithm = "ecdsa-p256"
+path = "identity.pem"
+
+[[expect]]
+rule_id = "shl.artifact.q5.private_key.ed25519"
+class = "Q5"
+algorithm = "ed25519"
+path = "id.key"

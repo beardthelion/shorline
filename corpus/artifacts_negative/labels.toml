@@ -1,0 +1,25 @@
+[[expect]]
+rule_id = "shl.artifact.q4.tls_config.x25519mlkem768"
+class = "Q4"
+algorithm = "x25519mlkem768"
+path = "nginx.conf"
+
+[[forbid]]
+rule_id = "shl.artifact.q6.certificate.rsa_sign"
+lookalike = """-----BEGIN CERTIFICATE-----"""
+
+[[forbid]]
+rule_id = "shl.artifact.q5.openssh_public_key.ed25519"
+lookalike = """ssh-ed25519 AAAA invalid-key-material"""
+
+[[forbid]]
+rule_id = "shl.artifact.q3.tls_config.x25519"
+lookalike = """ssl_ecdh_curve X25519:prime256v1;"""
+
+[[forbid]]
+rule_id = "shl.artifact.q3.tls_config.ecdh_p256"
+lookalike = """ssl_ecdh_curve X25519:prime256v1;"""
+
+[[forbid]]
+rule_id = "shl.artifact.q1.tls_config.rc4"
+lookalike = """ssl-default-bind-ciphers RC4-SHA"""
