@@ -142,3 +142,36 @@ def test_cli_invalid_merged_cbom_exits_two(tmp_path, capsys):
 
     assert rc == 2
     assert "CBOM" in capsys.readouterr().err
+
+
+def test_cbom_deduplication_is_location_scoped(tmp_path):
+    document = external_document()
+    document["components"][0]["evidence"]["occurrences"] = [
+        {"location": "src/identity.py", "line": 7},
+        {"location": "src/second.py", "line": 9},
+    ]
+    path = write_cbom(tmp_path / "external.cbom.json", document)
+    registry = load_scan_data()[0]
+    result = empty_result()
+    result.findings.append(Finding(
+        id="shl-native",
+        rule_id="shl.native.q6.ed25519",
+        class_name="Q6",
+        agility=[],
+        exposure="forgery-later",
+        severity="medium",
+        confidence="high",
+        algorithm="ed25519",
+        function="signature",
+        locations=[Location(path="src/identity.py", line=7)],
+        evidence=[Evidence(source="D3", location="src/identity.py:7", note="native use")],
+        context="undeclared",
+        refs=[],
+        note="native Ed25519 use",
+    ))
+
+    merge_external_cbom(result, load_external_cbom(path, registry))
+
+    imported = next(finding for finding in result.findings if finding.id != "shl-native")
+    assert [location.path for location in imported.locations] == ["src/second.py"]
+    assert imported.refs

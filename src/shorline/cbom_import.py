@@ -26,6 +26,7 @@ class ImportedCrypto:
     bom_ref: str
     name: str
     properties: tuple[dict[str, str], ...]
+    refs: tuple[str, ...]
     source_path: str
 
 
@@ -195,6 +196,7 @@ def load_external_cbom(path: Path, registry: Registry) -> list[ImportedCrypto]:
             bom_ref=bom_ref,
             name=str(component.get("name") or algorithm),
             properties=_properties(component),
+            refs=tuple(entry.refs if entry else []),
             source_path=path.as_posix(),
         ))
     return imported
@@ -232,7 +234,7 @@ def _finding(item: ImportedCrypto, scan_root: Path) -> Finding:
         locations=locations,
         evidence=[Evidence(source="CBOM", location=evidence_location, note=f"imported cryptographic asset {item.name}")],
         context="undeclared",
-        refs=[],
+        refs=list(item.refs),
         note=f"imported {item.name} cryptographic asset",
         ecosystem="external",
         bom_ref=item.bom_ref,
@@ -257,8 +259,22 @@ def merge_external_cbom(result: ScanResult, imported: list[ImportedCrypto]) -> i
     merged = 0
     for item in sorted(imported, key=lambda value: (value.algorithm, value.bom_ref)):
         finding = _finding(item, scan_root)
-        if _dedup_key(finding) & native_keys:
-            continue
+        if finding.locations:
+            unique_locations = [
+                location for location in finding.locations
+                if (finding.algorithm, location.path) not in native_keys
+            ]
+            if not unique_locations:
+                continue
+            if len(unique_locations) != len(finding.locations):
+                finding.locations = unique_locations
+                primary = unique_locations[0]
+                finding.id = stable_finding_id(finding.rule_id, primary.path, finding.algorithm)
+                finding.evidence = [Evidence(
+                    source="CBOM",
+                    location=f"{primary.path}:{primary.line}",
+                    note=f"imported cryptographic asset {item.name}",
+                )]
         result.findings.append(finding)
         native_keys.update(_dedup_key(finding))
         merged += 1
