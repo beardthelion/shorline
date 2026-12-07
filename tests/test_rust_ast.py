@@ -1,0 +1,257 @@
+import os
+from pathlib import Path
+
+import pytest
+
+from shorline.rust_ast import SIZE_CAP_BYTES, RustAstError, parse_rust_file, parse_rust_source, scan_rust_tree
+
+
+def test_lexer_ignores_comments_strings_raw_strings_and_char_literals():
+    source = '''fn real() {
+    let text = "fn hidden_string() { hidden(); }";
+    let raw = r#"fn hidden_raw() { hidden_raw_call(); }"#;
+    let byte_raw = br##"fn hidden_byte_raw() { hidden_byte_call(); }"##;
+    let ch = '{';
+    // fn hidden_line() {}
+    /* outer { fn hidden_outer() {} }
+       /* nested { fn hidden_nested() {} } */
+       still comment { fn hidden_comment() {} }
+    */
+    visible();
+}
+fn after() {
+    close_helper();
+}
+'''
+
+    parsed = parse_rust_source(source, "src/lib.rs")
+
+    assert [function.name for function in parsed.functions] == ["real", "after"]
+    real = parsed.functions[0]
+    assert [call.name for call in real.calls] == ["visible"]
+    assert real.calls[0].line == 11
+    assert parsed.functions[1].calls[0].name == "close_helper"
+
+
+def test_struct_fields_and_derives_are_extracted_with_positions():
+    source = '''#[derive(Serialize, Deserialize)]
+pub struct SignedMessage {
+    pub payload: Vec<u8>,
+    signature: Vec<u8>,
+    pub alg: Option<String>,
+}
+'''
+
+    parsed = parse_rust_source(source, "src/model.rs")
+
+    assert len(parsed.structs) == 1
+    struct = parsed.structs[0]
+    assert struct.name == "SignedMessage"
+    assert struct.path == "src/model.rs"
+    assert struct.line == 2
+    assert struct.fields == ["payload", "signature", "alg"]
+    assert struct.derives == ["Serialize", "Deserialize"]
+
+
+def test_impl_methods_params_bodies_end_lines_and_call_shapes_are_extracted():
+    source = '''impl Foo {
+    pub fn method(&self, msg: SignedMessage) -> bool {
+        self.helper();
+        encrypt::seal(&msg.payload);
+        local(msg.payload);
+        true
+    }
+
+    fn helper(&mut self) {
+        validate();
+    }
+}
+
+impl<T> Boxed<T> {
+    fn generic_method(&self) {}
+}
+
+impl<T> Inspect for Boxed<T> {
+    fn trait_method(&self) {}
+}
+
+fn free(input: &[u8], count: usize) {
+    inspect(input, count);
+}
+'''
+
+    parsed = parse_rust_source(source, "src/impls.rs")
+    method = next(function for function in parsed.functions if function.name == "method")
+
+    assert method.impl_type == "Foo"
+    assert method.path == "src/impls.rs"
+    assert method.line == 2
+    assert method.end_line == 7
+    assert method.params == [("self", "Self"), ("msg", "SignedMessage")]
+    assert "encrypt::seal" in method.body_text
+
+    calls = {(call.name, call.receiver): call for call in method.calls}
+    assert calls[("helper", "self")].call_path == "self.helper"
+    assert calls[("helper", "self")].path == "src/impls.rs"
+    assert calls[("helper", "self")].line == 3
+    assert calls[("seal", None)].call_path == "encrypt::seal"
+    assert calls[("local", None)].call_path == "local"
+
+    helper = next(function for function in parsed.functions if function.name == "helper")
+    assert helper.impl_type == "Foo"
+    assert helper.params == [("self", "Self")]
+    assert next(function for function in parsed.functions if function.name == "generic_method").impl_type == "Boxed"
+    assert next(function for function in parsed.functions if function.name == "trait_method").impl_type == "Boxed"
+    free = next(function for function in parsed.functions if function.name == "free")
+    assert free.impl_type is None
+    assert free.params == [("input", "&[u8]"), ("count", "usize")]
+
+
+def test_lifetimes_do_not_confuse_char_literal_masking():
+    source = '''impl<T> Msg<T>
+where
+    T: Clone,
+{
+    pub async fn verify<'a>(&'a self, bytes: &'a [u8]) -> Result<bool, Error> {
+        identity::verify::<Ed25519>(bytes)?;
+        Ok(true)
+    }
+}
+'''
+
+    parsed = parse_rust_source(source, "src/identity.rs")
+
+    assert len(parsed.functions) == 1
+    function = parsed.functions[0]
+    assert function.name == "verify"
+    assert function.impl_type == "Msg"
+    assert function.params == [("self", "Self"), ("bytes", "&'a [u8]")]
+    assert function.calls[0].call_path == "identity::verify"
+
+
+def test_pub_use_reexports_include_simple_braced_and_aliased_targets():
+    source = '''pub use identity::verify;
+pub use encryption::seal as encrypt_seal;
+pub use nested::{
+    alpha,
+    beta as bee,
+};
+'''
+
+    parsed = parse_rust_source(source, "src/lib.rs")
+
+    assert [(item.alias, item.target, item.line) for item in parsed.reexports] == [
+        ("verify", "identity::verify", 1),
+        ("encrypt_seal", "encryption::seal", 2),
+        ("alpha", "nested::alpha", 4),
+        ("bee", "nested::beta", 5),
+    ]
+    assert all(item.path == "src/lib.rs" for item in parsed.reexports)
+
+
+def test_deeply_nested_functions_are_bounded():
+    depth = 12
+    source = "fn outer() {" + "".join(f"fn nested{index}() {{" for index in range(depth)) + "}" * (depth + 1)
+
+    parsed = parse_rust_source(source, "src/nested.rs")
+
+    assert 1 <= len(parsed.functions) <= 4
+
+
+def test_cfg_test_items_and_modules_are_excluded():
+    source = '''#[cfg(test)]
+mod tests {
+    struct Hidden {
+        signature: Vec<u8>,
+    }
+
+    fn hidden() {
+        hidden_call();
+    }
+
+    pub use hidden::thing;
+}
+
+#[cfg(test)]
+fn hidden_function() {
+    hidden_call();
+}
+
+struct Visible {
+    payload: Vec<u8>,
+}
+
+fn visible() {
+    visible_call();
+}
+'''
+
+    parsed = parse_rust_source(source, "src/lib.rs")
+
+    assert [struct.name for struct in parsed.structs] == ["Visible"]
+    assert [function.name for function in parsed.functions] == ["visible"]
+    assert parsed.reexports == []
+
+
+def test_parse_rust_file_enforces_root_regular_file_and_size_cap(tmp_path):
+    scan = tmp_path / "scan"
+    scan.mkdir()
+    (scan / "ok.rs").write_text("fn ok() {}\n", encoding="utf-8")
+
+    assert parse_rust_file(Path("ok.rs"), scan).functions[0].name == "ok"
+
+    oversized = scan / "oversized.rs"
+    oversized.write_bytes(b"x" * (SIZE_CAP_BYTES + 1))
+    with pytest.raises(RustAstError, match="exceeds"):
+        parse_rust_file(Path("oversized.rs"), scan)
+
+    os.mkfifo(scan / "pipe.rs")
+    with pytest.raises(RustAstError, match="not a regular file"):
+        parse_rust_file(Path("pipe.rs"), scan)
+
+    outside = tmp_path / "outside.rs"
+    outside.write_text("fn outside() {}\n", encoding="utf-8")
+    with pytest.raises(RustAstError, match="outside scan root"):
+        parse_rust_file(Path("../outside.rs"), scan)
+
+
+def test_scan_tree_is_deterministic_and_enforces_file_boundaries(tmp_path):
+    scan = tmp_path / "scan"
+    scan.mkdir()
+    (scan / "z.rs").write_text("fn zed() {}\n", encoding="utf-8")
+    subdir = scan / "sub"
+    subdir.mkdir()
+    (subdir / "b.rs").write_text("fn bee() {}\n", encoding="utf-8")
+    (subdir / "a.rs").write_text("fn ay() {}\n", encoding="utf-8")
+    (scan / "ignored.txt").write_text("fn ignored() {}\n", encoding="utf-8")
+    (scan / "oversize.rs").write_bytes(b"//" + b"x" * SIZE_CAP_BYTES)
+    testdir = scan / "tests"
+    testdir.mkdir()
+    (testdir / "test_only.rs").write_text("fn test_only() {}\n", encoding="utf-8")
+    os.mkfifo(scan / "pipe.rs")
+
+    outside = tmp_path / "outside.rs"
+    outside.write_text("fn escaped() {}\n", encoding="utf-8")
+    (scan / "linked.rs").symlink_to(outside)
+    outside_dir = tmp_path / "outside-dir"
+    outside_dir.mkdir()
+    (outside_dir / "escaped.rs").write_text("fn escaped_dir() {}\n", encoding="utf-8")
+    (scan / "linked-dir").symlink_to(outside_dir, target_is_directory=True)
+
+    first = scan_rust_tree(scan)
+    second = scan_rust_tree(scan)
+
+    assert [item.path for item in first] == ["sub/a.rs", "sub/b.rs", "z.rs"]
+    assert [item.path for item in second] == [item.path for item in first]
+    assert all("escaped" not in function.name for item in first for function in item.functions)
+    assert all("test_only" not in function.name for item in first for function in item.functions)
+
+
+def test_scan_tree_fails_closed_when_directory_traversal_fails(monkeypatch, tmp_path):
+    def fail_walk(*args, **kwargs):
+        raise OSError("permission denied")
+
+    monkeypatch.setattr(os, "walk", fail_walk)
+
+    with pytest.raises(RustAstError, match="cannot discover Rust files"):
+        scan_rust_tree(tmp_path)
