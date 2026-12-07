@@ -1,0 +1,4 @@
+fixed_twin_of = "rust_a8_version_pos"
+
+[[forbid]]
+rule_id = "shl.rust.a8.unversioned_signed_bytes"

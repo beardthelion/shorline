@@ -1,3 +1,5 @@
+import pytest
+
 from shorline.models import Evidence, Finding, Location
 from shorline.rust_ast import parse_rust_source
 from shorline.rust_crossfile import CryptoObservation, build_symbol_index, run_rust_crossfile
@@ -646,3 +648,74 @@ def test_crossfile_wrapper_and_agility_findings_have_deterministic_order():
         ("A4", "src/model.rs", 2),
     ]
     assert [(item.rule_id, item.id) for item in first] == [(item.rule_id, item.id) for item in second]
+
+
+def write_wrapper_scan_tree(root):
+    (root / "src").mkdir()
+    (root / "Cargo.toml").write_text(
+        "[package]\n"
+        "name = \"scanner-wrapper-integration\"\n"
+        "version = \"0.1.0\"\n"
+        "edition = \"2021\"\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "lib.rs").write_text("pub mod encrypt;\npub mod pin;\n", encoding="utf-8")
+    (root / "src" / "encrypt.rs").write_text(
+        "pub fn seal(payload: &[u8]) {\n"
+        "    let sealed_box = crypto_box::ChaChaBox::new(&public_key, &secret_key);\n"
+        "    sealed_box.seal(nonce, payload).unwrap();\n"
+        "}\n",
+        encoding="utf-8",
+    )
+    (root / "src" / "pin.rs").write_text(
+        "pub fn store_pin(pin: &[u8]) {\n"
+        "    crate::encrypt::seal(pin);\n"
+        "    crate::encrypt::seal(&pin[..]);\n"
+        "}\n",
+        encoding="utf-8",
+    )
+
+
+def test_scanner_integrates_q2_wrapper_end_to_end(tmp_path):
+    from shorline.ids import stable_finding_id
+    from shorline.scanner import scan_target
+
+    write_wrapper_scan_tree(tmp_path)
+
+    result = scan_target(tmp_path)
+
+    crossfile = [item for item in result.findings if item.rule_id == "shl.rust.q2.crossfile_wrapper"]
+    assert len(crossfile) == 1
+    finding = crossfile[0]
+    assert finding.class_name == "Q2"
+    assert finding.algorithm == "x25519"
+    assert finding.confidence == "medium"
+    assert finding.id == stable_finding_id("shl.rust.q2.crossfile_wrapper", "src/pin.rs", "x25519")
+    assert finding.primary_path() == "src/pin.rs"
+    assert finding.primary_line() == 2
+    assert [(location.path, location.line) for location in finding.locations] == [("src/pin.rs", 2), ("src/pin.rs", 3)]
+    assert all(item.source == "D4" for item in finding.evidence)
+    pin_inventory_lines = sorted(
+        location.line
+        for item in result.inventory
+        if item.algorithm == "x25519" and item.function == "key-establishment"
+        for location in item.locations
+        if location.path == "src/pin.rs"
+    )
+    assert pin_inventory_lines == [2, 3]
+
+
+def test_rust_ast_errors_become_operational_errors(tmp_path, monkeypatch):
+    import shorline.scanner as scanner_module
+    from shorline.rust_ast import RustAstError
+    from shorline.scanner import OperationalError
+
+    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args: [])
+
+    def fail_rust_ast(*_args):
+        raise RustAstError("rust traversal failed")
+
+    monkeypatch.setattr(scanner_module, "scan_rust_tree", fail_rust_ast)
+
+    with pytest.raises(OperationalError, match="rust traversal failed"):
+        scanner_module.scan_target(tmp_path)

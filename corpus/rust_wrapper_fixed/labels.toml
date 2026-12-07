@@ -1,0 +1,11 @@
+fixed_twin_of = "rust_wrapper_q2_positive"
+
+[[expect]]
+rule_id = "shl.rust.q0.xchacha20poly1305_constructor"
+class = "Q0"
+algorithm = "xchacha20poly1305"
+path = "src/aead.rs"
+line = 5
+
+[[forbid]]
+rule_id = "shl.rust.q2.crossfile_wrapper"

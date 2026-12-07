@@ -1,0 +1,7 @@
+[[expect]]
+rule_id = "shl.rust.a8.unversioned_signed_bytes"
+class = "A8"
+algorithm = "unresolved-crypto"
+path = "src/format.rs"
+line = 1
+agility = ["A8"]

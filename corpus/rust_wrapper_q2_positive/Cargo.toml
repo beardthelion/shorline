@@ -1,0 +1,7 @@
+[package]
+name = "rust-wrapper-q2-positive"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+crypto_box = { version = "0.9", features = ["chacha20"] }

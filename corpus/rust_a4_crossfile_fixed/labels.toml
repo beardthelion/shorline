@@ -1,0 +1,4 @@
+fixed_twin_of = "rust_a4_crossfile_pos"
+
+[[forbid]]
+rule_id = "shl.rust.a4.crossfile_alg_tag"

@@ -1,0 +1,13 @@
+[[expect]]
+rule_id = "shl.rust.q2.crypto_box_seal"
+class = "Q2"
+algorithm = "x25519"
+path = "src/encrypt.rs"
+line = 5
+
+[[expect]]
+rule_id = "shl.rust.q2.crossfile_wrapper"
+class = "Q2"
+algorithm = "x25519"
+path = "src/pin.rs"
+line = 2

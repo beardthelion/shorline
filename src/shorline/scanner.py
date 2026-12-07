@@ -17,6 +17,8 @@ from shorline.lockfile_python import scan_python_lockfiles
 from shorline.manifest import ManifestParseError, ProviderEvidence, scan_manifests
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
 from shorline.registry import Registry, RegistryValidationError, load_registry
+from shorline.rust_ast import RustAstError, scan_rust_tree
+from shorline.rust_crossfile import run_rust_crossfile
 from shorline.semgrep_runner import SemgrepExecutionError, run_semgrep
 from shorline.test_scope import is_test_location
 
@@ -148,6 +150,20 @@ def cross_check_provider_installations(findings: list[Finding], provider_evidenc
         finding.id = stable_finding_id(finding.rule_id, finding.primary_path(), finding.algorithm)
 
 
+def _inventory_key(item: InventoryItem) -> tuple[object, ...]:
+    return (
+        item.algorithm,
+        item.function,
+        item.crate,
+        item.version,
+        item.ecosystem,
+        tuple(sorted(
+            (location.path, location.line or 0, location.end_line or location.line or 0)
+            for location in item.locations
+        )),
+    )
+
+
 def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_metadata_path: Path | None = None, merge_cbom_paths: list[Path] | None = None) -> ScanResult:
     require_semgrep()
     registry, catalog = load_scan_data(catalog_override)
@@ -186,6 +202,11 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     semgrep_findings = [finding_from_match(match, registry) for match in semgrep_matches]
     cross_check_provider_installations(semgrep_findings, provider_evidence)
     attach_dependency_evidence(semgrep_findings, dependency_evidence)
+    try:
+        rust_files = scan_rust_tree(scan_root.resolve())
+    except RustAstError as exc:
+        raise OperationalError(str(exc)) from exc
+    crossfile_findings = run_rust_crossfile(rust_files, semgrep_findings)
 
     findings: list[Finding] = []
     inventory: list[InventoryItem] = []
@@ -233,8 +254,21 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
             )
         )
     inventory.extend(artifact_inventory)
+    inventory_keys = {_inventory_key(item) for item in inventory}
+    for finding in crossfile_findings:
+        item = InventoryItem(
+            algorithm=finding.algorithm,
+            function=finding.function,
+            locations=list(finding.locations),
+            ecosystem=finding.ecosystem,
+        )
+        key = _inventory_key(item)
+        if key not in inventory_keys:
+            inventory.append(item)
+            inventory_keys.add(key)
     findings.extend(artifact_findings)
     findings.extend(semgrep_findings)
+    findings.extend(crossfile_findings)
     findings = suppress_bounded_signature_overlap(deduplicate_findings(findings))
 
     result = ScanResult(

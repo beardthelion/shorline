@@ -1,0 +1,7 @@
+[[expect]]
+rule_id = "shl.rust.a4.crossfile_alg_tag"
+class = "A4"
+algorithm = "unresolved-crypto"
+path = "src/model.rs"
+line = 4
+agility = ["A4"]
