@@ -505,6 +505,35 @@ def test_use_alias_disambiguates_same_named_workspace_wrappers():
     assert findings[0].primary_line() == 3
 
 
+def test_workspace_crate_module_import_resolves_twigpine_style_wrapper():
+    encrypt = parse_rust_source(
+        "pub fn seal(payload: &[u8]) {\n"
+        "    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n"
+        "}\n",
+        "crates/twigpine-core/src/encrypt.rs",
+    )
+    caller = parse_rust_source(
+        "use twigpine_core::encrypt;\n"
+        "pub fn store_pin(pin: &[u8]) {\n"
+        "    encrypt::seal(pin);\n"
+        "}\n",
+        "crates/twigpine-node/src/encrypted_pin.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q2.crypto_box_seal",
+        "Q2",
+        "x25519",
+        "crates/twigpine-core/src/encrypt.rs",
+        2,
+    )
+
+    findings = run_rust_crossfile([encrypt, caller], [direct])
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "crates/twigpine-node/src/encrypted_pin.rs"
+    assert findings[0].primary_line() == 3
+
+
 def test_symbol_index_is_deterministic_and_includes_functions_and_reexports():
     rust_files, _observation = q2_workspace()
 
