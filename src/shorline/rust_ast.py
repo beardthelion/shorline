@@ -36,6 +36,7 @@ class CallSite:
     line: int
     receiver: str | None = None
     call_path: str | None = None
+    offset: int = 0
 
 
 @dataclass(frozen=True)
@@ -139,40 +140,6 @@ def _matching_delimiter(text: str, start: int, opening: str, closing: str, pairs
             if depth == 0:
                 return index
     return None
-
-
-def _split_top_level(text: str, separator: str = ",") -> list[str]:
-    parts = []
-    start = 0
-    round_depth = 0
-    square_depth = 0
-    curly_depth = 0
-    angle_depth = 0
-    for index, char in enumerate(text):
-        if char == "(":
-            round_depth += 1
-        elif char == ")":
-            round_depth = max(0, round_depth - 1)
-        elif char == "[":
-            square_depth += 1
-        elif char == "]":
-            square_depth = max(0, square_depth - 1)
-        elif char == "{":
-            curly_depth += 1
-        elif char == "}":
-            curly_depth = max(0, curly_depth - 1)
-        elif char == "<":
-            angle_depth += 1
-        elif char == ">" and (index == 0 or text[index - 1] != "-"):
-            angle_depth = max(0, angle_depth - 1)
-        elif (
-            char == separator
-            and round_depth == square_depth == curly_depth == angle_depth == 0
-        ):
-            parts.append(text[start:index])
-            start = index + 1
-    parts.append(text[start:])
-    return parts
 
 
 def _compact_spaces(text: str) -> str:
@@ -428,7 +395,7 @@ def _extract_calls(body: str, path: str, starts: list[int], offset: int) -> list
         if key in seen:
             continue
         seen.add(key)
-        calls.append(CallSite(name=name, path=path, line=line, receiver=receiver, call_path=call_path))
+        calls.append(CallSite(name=name, path=path, line=line, receiver=receiver, call_path=call_path, offset=match.start()))
     return calls
 
 
@@ -482,7 +449,7 @@ def _compact_use_tree(text: str) -> str:
     return re.sub(r"\s+", " ", compact).strip()
 
 
-def _split_top_level_spans(text: str, start: int, end: int) -> list[tuple[int, int]]:
+def _split_top_level_spans(text: str, start: int, end: int, separator: str = ",") -> list[tuple[int, int]]:
     spans = []
     part_start = start
     round_depth = 0
@@ -507,11 +474,15 @@ def _split_top_level_spans(text: str, start: int, end: int) -> list[tuple[int, i
             angle_depth += 1
         elif char == ">" and (index == 0 or text[index - 1] != "-"):
             angle_depth = max(0, angle_depth - 1)
-        elif char == "," and round_depth == square_depth == curly_depth == angle_depth == 0:
+        elif char == separator and round_depth == square_depth == curly_depth == angle_depth == 0:
             spans.append((part_start, index))
             part_start = index + 1
     spans.append((part_start, end))
     return spans
+
+
+def _split_top_level(text: str, separator: str = ",") -> list[str]:
+    return [text[start:end] for start, end in _split_top_level_spans(text, 0, len(text), separator)]
 
 
 def _trim_span(text: str, start: int, end: int) -> tuple[int, int]:

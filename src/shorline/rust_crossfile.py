@@ -302,8 +302,9 @@ def build_symbol_index(rust_files: Sequence[RustFile]) -> RustSymbolIndex:
     return RustSymbolIndex(rust_files)
 
 
-def has_bounded_freshness(function: FnDef) -> bool:
-    compact = re.sub(r"\s+", " ", function.body_text)
+def has_bounded_freshness(function: FnDef, before_offset: int | None = None) -> bool:
+    body = function.body_text if before_offset is None else function.body_text[:before_offset]
+    compact = re.sub(r"\s+", " ", body)
     for segment in re.split(r"[;{}]", compact):
         if ("<" in segment or ">" in segment) and FRESHNESS_RE.search(segment):
             return True
@@ -423,12 +424,14 @@ def _propagation_events(index: RustSymbolIndex, seeds: list[tuple[_FunctionKey, 
     ))
 
 
-def _classification(caller: FnDef, observation: CryptoObservation) -> tuple[str, str, str]:
+def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None) -> tuple[str, str, str]:
     if observation.class_name == "Q2":
         return "Q2", "medium", observation.severity or "high"
-    if observation.class_name in SIGNATURE_CLASSES:
-        if has_bounded_freshness(caller):
-            return "Q7", "low", "low"
+    if observation.class_name == "Q7":
+        return "Q7", "medium", "low"
+    if observation.class_name == "Q6":
+        if has_bounded_freshness(caller, call.offset if call is not None else None):
+            return "Q7", "medium", "low"
         return "Q6", "medium", "medium"
     return observation.class_name, "medium", observation.severity or "low"
 
@@ -439,7 +442,7 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
     caller_symbol = index.symbol(event.caller)
     wrapper_symbol = index.symbol(event.wrapper)
     observation = event.observation
-    class_name, confidence, severity = _classification(caller, observation)
+    class_name, confidence, severity = _classification(caller, observation, event.call)
     if class_name == "Q2":
         rule_id = "shl.rust.q2.crossfile_wrapper"
     elif class_name == "Q7":
@@ -490,7 +493,7 @@ def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoO
     selected: dict[tuple[str, str, int, str], _PropagationEvent] = {}
     for event in events:
         caller = index.function(event.caller)
-        class_name, _confidence, _severity = _classification(caller, event.observation)
+        class_name, _confidence, _severity = _classification(caller, event.observation, event.call)
         key = (_rule_family(class_name), event.call.path, event.call.line, event.observation.algorithm)
         if key in direct_keys:
             continue
@@ -694,11 +697,18 @@ def _call_expression_in_text(call: CallSite, text: str) -> bool:
     return any(candidate and candidate in compact for candidate in candidates)
 
 
-def _constructor_calls_on_line(index: RustSymbolIndex, caller: _FunctionKey, line: int, required_text: str | None = None) -> list[_FunctionKey]:
+def _constructor_calls_on_line(
+    index: RustSymbolIndex,
+    caller: _FunctionKey,
+    line: int,
+    required_text: str | None = None,
+    end_line: int | None = None,
+) -> list[_FunctionKey]:
     function = index.function(caller)
     resolved = []
+    last_line = line if end_line is None else end_line
     for call in sorted(function.calls, key=lambda item: (item.line, item.call_path or item.name)):
-        if call.line != line or _is_sign_input_use_name(call.name):
+        if call.line < line or call.line > last_line or _is_sign_input_use_name(call.name):
             continue
         if required_text is not None and not _call_expression_in_text(call, required_text):
             continue
@@ -717,6 +727,8 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
             if _key_or_signature_variable(variable):
                 continue
             assignment_line = _body_line(function, assignment.start())
+            assignment_end = masked.find(";", assignment.end())
+            assignment_end_line = _body_line(function, assignment_end) if assignment_end != -1 else assignment_line
             variable_re = re.compile(rf"\b{re.escape(variable)}\b")
             for use in sign_uses:
                 args = use.group("args")
@@ -724,14 +736,18 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
                     continue
                 variable_in_first_argument = variable_re.search(_first_call_argument(args)) is not None
                 use_line = _body_line(function, use.start())
-                for constructor in _constructor_calls_on_line(index, caller, assignment_line):
+                constructors = _constructor_calls_on_line(index, caller, assignment_line, end_line=assignment_end_line)
+                for constructor in constructors:
                     if constructor != caller and (variable_in_first_argument or _byte_like_variable(variable)):
                         flows.add(_ByteFlow(constructor=constructor, caller=caller, line=use_line))
                 break
         for use in sign_uses:
             use_line = _body_line(function, use.start())
+            use_end = masked.find(";", use.end())
+            use_end_line = _body_line(function, use_end) if use_end != -1 else _body_line(function, len(masked))
             first_argument = _first_call_argument(use.group("args"))
-            for constructor in _constructor_calls_on_line(index, caller, use_line, first_argument):
+            constructors = _constructor_calls_on_line(index, caller, use_line, first_argument, use_end_line)
+            for constructor in constructors:
                 if constructor != caller:
                     flows.add(_ByteFlow(constructor=constructor, caller=caller, line=use_line))
     return sorted(flows, key=lambda item: (

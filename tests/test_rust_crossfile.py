@@ -111,11 +111,79 @@ def test_signature_wrapper_with_freshness_check_emits_q7_not_q6():
     assert finding.rule_id == "shl.rust.q7.crossfile_verify_wrapper"
     assert finding.class_name == "Q7"
     assert finding.algorithm == "ed25519"
-    assert finding.confidence == "low"
+    assert finding.confidence == "medium"
     assert finding.severity == "low"
     assert finding.primary_path() == "src/gossip.rs"
     assert finding.primary_line() == 5
     assert not any(item.class_name == "Q6" for item in findings)
+
+
+def test_q7_wrapper_remains_q7_without_caller_side_freshness_check():
+    identity = parse_rust_source(
+        "pub fn verify(bytes: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n"
+        "    if now > expires_at {\n"
+        "        return false;\n"
+        "    }\n"
+        "    verifying_key.verify(bytes, sig).is_ok()\n"
+        "}\n",
+        "src/identity.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n"
+        "    identity::verify(msg, sig, now, expires_at)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q7.ed25519_bounded_verify",
+        "Q7",
+        "ed25519",
+        "src/identity.rs",
+        5,
+        function="signature",
+        severity="low",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert len(findings) == 1
+    assert findings[0].class_name == "Q7"
+    assert findings[0].confidence == "medium"
+    assert findings[0].severity == "low"
+
+
+def test_signature_wrapper_freshness_check_after_verify_remains_q6():
+    identity = parse_rust_source(
+        "pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n"
+        "    verifying_key.verify(bytes, sig).is_ok()\n"
+        "}\n",
+        "src/identity.rs",
+    )
+    gossip = parse_rust_source(
+        "pub fn check_message(msg: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n"
+        "    let valid = identity::verify(msg, sig);\n"
+        "    if now > expires_at {\n"
+        "        return false;\n"
+        "    }\n"
+        "    valid\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, gossip], [direct])
+
+    assert len(findings) == 1
+    assert findings[0].class_name == "Q6"
+    assert findings[0].confidence == "medium"
 
 
 def test_signature_wrapper_without_freshness_propagates_q6_medium():
@@ -615,6 +683,34 @@ def test_a8_helper_passed_directly_to_sign_is_reported():
     assert len(findings) == 1
     assert findings[0].rule_id == "shl.rust.a8.unversioned_signed_bytes"
     assert [item.location for item in findings[0].evidence] == ["src/format.rs:1", "src/sign.rs:2"]
+
+
+def test_a8_multiline_assignment_and_direct_sign_flows_are_reported():
+    format_rs = parse_rust_source(
+        "pub fn receipt_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    payload.to_vec()\n"
+        "}\n",
+        "src/format.rs",
+    )
+    assigned = parse_rust_source(
+        "pub fn sign_receipt(payload: &[u8]) {\n"
+        "    let input =\n"
+        "        format::receipt_bytes(payload);\n"
+        "    signer.sign(&input);\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    direct = parse_rust_source(
+        "pub fn sign_receipt(payload: &[u8]) {\n"
+        "    signer.sign(\n"
+        "        &format::receipt_bytes(payload),\n"
+        "    );\n"
+        "}\n",
+        "src/sign.rs",
+    )
+
+    assert len(run_rust_crossfile([format_rs, assigned], [])) == 1
+    assert len(run_rust_crossfile([format_rs, direct], [])) == 1
 
 
 def test_crossfile_wrapper_and_agility_findings_have_deterministic_order():
