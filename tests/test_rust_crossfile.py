@@ -339,3 +339,310 @@ def test_symbol_index_is_deterministic_and_includes_functions_and_reexports():
 
     assert first.symbols == second.symbols
     assert [symbol.full_path for symbol in first.symbols] == ["encrypt::seal", "encrypted_pin::store_pin"]
+
+
+def signed_struct_source(fields="    pub payload: Vec<u8>,\n    pub signature: Vec<u8>,\n"):
+    return (
+        "#[derive(Serialize, Deserialize)]\n"
+        "pub struct SignedMessage {\n"
+        f"{fields}"
+        "}\n"
+    )
+
+
+def signed_struct_files(verify_body, fields="    pub payload: Vec<u8>,\n    pub signature: Vec<u8>,\n"):
+    model = parse_rust_source(signed_struct_source(fields), "src/model.rs")
+    verifier = parse_rust_source(
+        "pub fn verify_message(msg: &model::SignedMessage) -> bool {\n"
+        f"{verify_body}"
+        "}\n",
+        "src/verify.rs",
+    )
+    return [model, verifier]
+
+
+def test_a4_crossfile_signed_struct_without_algorithm_tag_is_medium_low():
+    rust_files = signed_struct_files(
+        "    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n"
+    )
+
+    findings = run_rust_crossfile(rust_files, [])
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.rule_id == "shl.rust.a4.crossfile_alg_tag"
+    assert finding.class_name == "A4"
+    assert finding.agility == ["A4"]
+    assert finding.algorithm == "unresolved-crypto"
+    assert finding.function == "signature"
+    assert finding.confidence == "medium"
+    assert finding.severity == "low"
+    assert finding.primary_path() == "src/model.rs"
+    assert finding.primary_line() == 2
+    assert [item.source for item in finding.evidence] == ["D4", "D4"]
+    assert [item.location for item in finding.evidence] == ["src/model.rs:2", "src/verify.rs:1"]
+
+
+def test_a4_crossfile_algorithm_tag_present_but_unread_is_reported():
+    rust_files = signed_struct_files(
+        "    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n",
+        fields="    pub payload: Vec<u8>,\n    pub signature: Vec<u8>,\n    pub alg: String,\n",
+    )
+
+    findings = run_rust_crossfile(rust_files, [])
+
+    assert len(findings) == 1
+    assert findings[0].rule_id == "shl.rust.a4.crossfile_alg_tag"
+    assert findings[0].confidence == "medium"
+
+
+def test_a4_crossfile_key_type_tag_present_but_unread_is_reported():
+    rust_files = signed_struct_files(
+        "    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n",
+        fields="    pub payload: Vec<u8>,\n    pub signature: Vec<u8>,\n    pub key_type: String,\n",
+    )
+
+    findings = run_rust_crossfile(rust_files, [])
+
+    assert len(findings) == 1
+    assert findings[0].rule_id == "shl.rust.a4.crossfile_alg_tag"
+
+
+def test_a4_crossfile_verify_function_reading_algorithm_tag_is_fixed():
+    rust_files = signed_struct_files(
+        "    match msg.alg.as_str() {\n"
+        "        \"ed25519\" => verifying_key.verify(&msg.payload, &msg.signature).is_ok(),\n"
+        "        _ => false,\n"
+        "    }\n",
+        fields="    pub payload: Vec<u8>,\n    pub signature: Vec<u8>,\n    pub alg: String,\n",
+    )
+
+    assert run_rust_crossfile(rust_files, []) == []
+
+
+def test_a4_same_file_signed_struct_use_is_not_crossfile():
+    combined = parse_rust_source(
+        signed_struct_source()
+        + "\n"
+        + "pub fn verify_message(msg: &SignedMessage) -> bool {\n"
+        + "    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n"
+        + "}\n",
+        "src/model.rs",
+    )
+
+    assert run_rust_crossfile([combined], []) == []
+
+
+def test_a4_crossfile_deduplicates_direct_same_line_finding():
+    rust_files = signed_struct_files(
+        "    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n"
+    )
+    direct = direct_finding(
+        "shl.rust.a4.missing_or_unread_algorithm_tag",
+        "A4",
+        "unresolved-crypto",
+        "src/model.rs",
+        2,
+        function="signature",
+        severity="low",
+    )
+
+    assert run_rust_crossfile(rust_files, [direct]) == []
+
+
+def test_a8_named_crossfile_signing_bytes_without_version_is_low_info():
+    format_rs = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    let mut out = Vec::new();\n"
+        "    out.extend_from_slice(payload);\n"
+        "    out\n"
+        "}\n",
+        "src/format.rs",
+    )
+    signer = parse_rust_source(
+        "pub fn sign_payload(payload: &[u8]) {\n"
+        "    let input = format::signing_bytes(payload);\n"
+        "    signer.sign(&input);\n"
+        "}\n",
+        "src/sign.rs",
+    )
+
+    findings = run_rust_crossfile([format_rs, signer], [])
+
+    assert len(findings) == 1
+    finding = findings[0]
+    assert finding.rule_id == "shl.rust.a8.unversioned_signed_bytes"
+    assert finding.class_name == "A8"
+    assert finding.agility == ["A8"]
+    assert finding.algorithm == "unresolved-crypto"
+    assert finding.function == "other"
+    assert finding.confidence == "low"
+    assert finding.severity == "info"
+    assert finding.primary_path() == "src/format.rs"
+    assert finding.primary_line() == 1
+    assert [item.source for item in finding.evidence] == ["D4", "D4"]
+    assert [item.location for item in finding.evidence] == ["src/format.rs:1", "src/sign.rs:3"]
+
+
+def test_a8_version_constant_or_domain_prefix_is_fixed():
+    versioned = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    let mut out = vec![FORMAT_VERSION];\n"
+        "    out.extend_from_slice(payload);\n"
+        "    out\n"
+        "}\n",
+        "src/versioned.rs",
+    )
+    domain = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    let mut out = Vec::new();\n"
+        "    out.extend_from_slice(b\"receipt-v1:\");\n"
+        "    out.extend_from_slice(payload);\n"
+        "    out\n"
+        "}\n",
+        "src/domain.rs",
+    )
+
+    assert run_rust_crossfile([versioned, domain], []) == []
+
+
+def test_a8_domain_text_in_comments_does_not_suppress_finding():
+    source = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    // use b\"receipt-v1:\" before the payload in the next format\n"
+        "    payload.to_vec()\n"
+        "}\n",
+        "src/format.rs",
+    )
+
+    findings = run_rust_crossfile([source], [])
+
+    assert len(findings) == 1
+    assert findings[0].class_name == "A8"
+
+
+def test_a8_unnamed_helper_return_flowing_into_crossfile_sign_is_reported():
+    format_rs = parse_rust_source(
+        "pub fn receipt_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    let mut out = Vec::new();\n"
+        "    out.extend_from_slice(payload);\n"
+        "    out\n"
+        "}\n",
+        "src/format.rs",
+    )
+    signer = parse_rust_source(
+        "pub fn sign_receipt(payload: &[u8]) {\n"
+        "    let input = format::receipt_bytes(payload);\n"
+        "    signer.sign(&input);\n"
+        "}\n",
+        "src/sign.rs",
+    )
+
+    findings = run_rust_crossfile([format_rs, signer], [])
+
+    assert len(findings) == 1
+    assert findings[0].rule_id == "shl.rust.a8.unversioned_signed_bytes"
+    assert findings[0].primary_path() == "src/format.rs"
+
+
+def test_a8_same_file_signing_bytes_is_reported():
+    source = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    payload.to_vec()\n"
+        "}\n"
+        "pub fn sign_payload(payload: &[u8]) {\n"
+        "    let input = signing_bytes(payload);\n"
+        "    signer.sign(&input);\n"
+        "}\n",
+        "src/receipt.rs",
+    )
+
+    findings = run_rust_crossfile([source], [])
+
+    assert len(findings) == 1
+    assert findings[0].class_name == "A8"
+    assert findings[0].primary_path() == "src/receipt.rs"
+
+
+def test_a4_struct_used_outside_sign_or_verify_path_is_not_reported():
+    model = parse_rust_source(signed_struct_source(), "src/model.rs")
+    encoder = parse_rust_source(
+        "pub fn encode_message(msg: &model::SignedMessage) -> Vec<u8> {\n"
+        "    msg.payload.clone()\n"
+        "}\n",
+        "src/encode.rs",
+    )
+
+    assert run_rust_crossfile([model, encoder], []) == []
+
+
+def test_a8_unnamed_helper_without_signing_flow_is_not_reported():
+    format_rs = parse_rust_source(
+        "pub fn receipt_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    payload.to_vec()\n"
+        "}\n",
+        "src/format.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn cache_receipt(payload: &[u8]) {\n"
+        "    let input = format::receipt_bytes(payload);\n"
+        "    cache::store(&input);\n"
+        "}\n",
+        "src/cache.rs",
+    )
+
+    assert run_rust_crossfile([format_rs, caller], []) == []
+
+
+def test_a8_helper_passed_directly_to_sign_is_reported():
+    format_rs = parse_rust_source(
+        "pub fn receipt_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    payload.to_vec()\n"
+        "}\n",
+        "src/format.rs",
+    )
+    signer = parse_rust_source(
+        "pub fn sign_receipt(payload: &[u8]) {\n"
+        "    signer.sign(&format::receipt_bytes(payload));\n"
+        "}\n",
+        "src/sign.rs",
+    )
+
+    findings = run_rust_crossfile([format_rs, signer], [])
+
+    assert len(findings) == 1
+    assert findings[0].rule_id == "shl.rust.a8.unversioned_signed_bytes"
+    assert [item.location for item in findings[0].evidence] == ["src/format.rs:1", "src/sign.rs:2"]
+
+
+def test_crossfile_wrapper_and_agility_findings_have_deterministic_order():
+    wrapper_files, observation = q2_workspace()
+    agility_files = signed_struct_files(
+        "    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n"
+    )
+    a8_files = [
+        parse_rust_source(
+            "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+            "    payload.to_vec()\n"
+            "}\n",
+            "src/format.rs",
+        ),
+        parse_rust_source(
+            "pub fn sign_payload(payload: &[u8]) {\n"
+            "    let input = format::signing_bytes(payload);\n"
+            "    signer.sign(&input);\n"
+            "}\n",
+            "src/sign.rs",
+        ),
+    ]
+    rust_files = wrapper_files + agility_files + a8_files
+
+    first = run_rust_crossfile(rust_files, [observation])
+    second = run_rust_crossfile(list(reversed(rust_files)), [observation])
+
+    assert [(item.class_name, item.primary_path(), item.primary_line()) for item in first] == [
+        ("Q2", "src/encrypted_pin.rs", 2),
+        ("A8", "src/format.rs", 1),
+        ("A4", "src/model.rs", 2),
+    ]
+    assert [(item.rule_id, item.id) for item in first] == [(item.rule_id, item.id) for item in second]

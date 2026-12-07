@@ -7,12 +7,28 @@ from typing import Iterable, Sequence
 
 from shorline.ids import stable_finding_id
 from shorline.models import Evidence, Finding, Location
-from shorline.rust_ast import CallSite, FnDef, RustFile
+from shorline.rust_ast import CallSite, FnDef, RustFile, StructDef, _mask_rust, _split_top_level
 
 MAX_WRAPPER_DEPTH = 3
 PROPAGATED_CLASSES = {"Q2", "Q6", "Q7"}
 SIGNATURE_CLASSES = {"Q6", "Q7"}
 FRESHNESS_RE = re.compile(r"(?i)(?:expiry|expires|exp|max_age|window|nonce)")
+SIGNATURE_FIELD_NAMES = {"signature", "sig"}
+ALGORITHM_TAG_FIELDS = {"alg", "algorithm", "key_type", "sig_type"}
+SERIALIZE_DERIVES = {"serialize", "deserialize"}
+SIGNED_STRUCT_NAME_RE = re.compile(r"(?i)(?:signed|signature|receipt|certificate|attestation|credential)")
+SIGNED_PAYLOAD_FIELDS = {"payload", "message", "data", "body", "content", "bytes"}
+SIGN_VERIFY_NAME_RE = re.compile(r"(?i)(?:^|_)(?:sign|verify)(?:_|$)")
+SIGNING_INPUT_NAME_PARTS = ("signing_bytes", "to_sign_bytes", "canonical_bytes")
+SIGN_INPUT_USE_RE = re.compile(
+    r"(?:(?P<receiver>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*)?"
+    r"(?P<method>(?:sign|verify)(?:_[A-Za-z0-9_]+)?)(?![A-Za-z0-9_])\s*\((?P<args>.*?)\)",
+    re.DOTALL,
+)
+ASSIGNMENT_RE = re.compile(r"\blet\s+(?:mut\s+)?(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=")
+STRING_OR_BYTES_PREFIX_RE = re.compile(
+    r"b\s*\"(?P<bytes>(?:\\.|[^\"\\])*)\"|\"(?P<string>(?:\\.|[^\"\\])*)\"\s*\.\s*as_bytes\s*\("
+)
 
 _FunctionKey = tuple[str, int, str, str]
 
@@ -57,6 +73,20 @@ class _PropagationEvent:
     call: CallSite
     observation: CryptoObservation
     depth: int
+
+
+@dataclass(frozen=True)
+class _StructUse:
+    struct: StructDef
+    function: FnDef
+    line: int
+
+
+@dataclass(frozen=True)
+class _ByteFlow:
+    constructor: _FunctionKey
+    caller: _FunctionKey
+    line: int
 
 
 def _join_path(prefix: str, name: str) -> str:
@@ -451,9 +481,7 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
     )
 
 
-def resolve_wrapper_findings(rust_files: Sequence[RustFile], direct: Iterable[object]) -> list[Finding]:
-    index = build_symbol_index(rust_files)
-    observations = _observations(direct)
+def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[Finding]:
     seeds = _seed_keys(index, observations)
     if not seeds:
         return []
@@ -473,5 +501,315 @@ def resolve_wrapper_findings(rust_files: Sequence[RustFile], direct: Iterable[ob
     return sorted(findings, key=lambda item: (item.primary_path(), item.primary_line(), item.class_name, item.algorithm, item.rule_id))
 
 
+def resolve_wrapper_findings(rust_files: Sequence[RustFile], direct: Iterable[object]) -> list[Finding]:
+    return _resolve_wrapper_findings(build_symbol_index(rust_files), _observations(direct))
+
+
+def _masked_body(function: FnDef) -> str:
+    return _mask_rust(function.body_text)
+
+
+def _body_line(function: FnDef, index: int) -> int:
+    opening_brace_line = function.end_line - function.body_text.count("\n")
+    return opening_brace_line + function.body_text[:max(0, index)].count("\n")
+
+
+def _serialized_signed_struct(struct: StructDef) -> bool:
+    fields = {field.lower() for field in struct.fields}
+    if not fields & SIGNATURE_FIELD_NAMES:
+        return False
+    derives = {derive.rsplit("::", 1)[-1].lower() for derive in struct.derives}
+    if derives & SERIALIZE_DERIVES:
+        return True
+    if SIGNED_STRUCT_NAME_RE.search(struct.name):
+        return True
+    return bool(fields & SIGNED_PAYLOAD_FIELDS)
+
+
+def _struct_reference(function: FnDef, struct: StructDef) -> int | None:
+    pattern = re.compile(rf"\b{re.escape(struct.name)}\b")
+    masked = _masked_body(function)
+    body_match = pattern.search(masked)
+    if body_match is not None:
+        return _body_line(function, body_match.start())
+    if any(pattern.search(type_text) for _name, type_text in function.params):
+        return function.line
+    return None
+
+
+def _is_sign_or_verify_function(function: FnDef) -> bool:
+    if SIGN_VERIFY_NAME_RE.search(function.name):
+        return True
+    if any(SIGN_VERIFY_NAME_RE.search(call.name) for call in function.calls):
+        return True
+    return re.search(r"(?:\.\s*|::)(?:sign|verify)(?:_[A-Za-z0-9_]+)?(?![A-Za-z0-9_])\s*\(", _masked_body(function), re.IGNORECASE) is not None
+
+
+def _reads_algorithm_tag(function: FnDef) -> bool:
+    return re.search(r"\.\s*(?:alg|algorithm|key_type|sig_type)\b", _masked_body(function)) is not None
+
+
+def _direct_class_line_keys(observations: list[CryptoObservation]) -> set[tuple[str, str, int]]:
+    return {(item.class_name, item.path, item.line) for item in observations}
+
+
+def _a4_struct_uses(index: RustSymbolIndex, struct: StructDef) -> list[_StructUse]:
+    uses = []
+    for key in sorted(index._functions):
+        function = index.function(key)
+        if function.path == struct.path or not _is_sign_or_verify_function(function):
+            continue
+        line = _struct_reference(function, struct)
+        if line is not None:
+            uses.append(_StructUse(struct=struct, function=function, line=line))
+    return sorted(uses, key=lambda item: (item.function.path, item.line, item.function.line, item.function.name))
+
+
+def _a4_finding(struct: StructDef, uses: list[_StructUse], missing_tag: bool) -> Finding:
+    rule_id = "shl.rust.a4.crossfile_alg_tag"
+    path = struct.path
+    line = struct.line
+    evidence = [
+        Evidence(
+            source="D4",
+            location=f"{path}:{line}",
+            note=f"serialized signed struct {struct.name} has {'no algorithm tag field' if missing_tag else 'an algorithm tag field'}",
+        )
+    ]
+    seen_uses = set()
+    for use in uses:
+        use_key = (use.function.path, use.line)
+        if use_key in seen_uses:
+            continue
+        seen_uses.add(use_key)
+        evidence.append(Evidence(
+            source="D4",
+            location=f"{use.function.path}:{use.line}",
+            note=f"{use.function.name} uses {struct.name} on a cross-file signing or verification path",
+        ))
+    condition = "no algorithm tag field" if missing_tag else "an algorithm tag field that is not read"
+    return Finding(
+        id=stable_finding_id(rule_id, path, "unresolved-crypto"),
+        rule_id=rule_id,
+        class_name="A4",
+        agility=["A4"],
+        exposure="none",
+        severity="low",
+        confidence="medium",
+        algorithm="unresolved-crypto",
+        function="signature",
+        locations=[Location(path=path, line=line)],
+        evidence=evidence,
+        context="undeclared",
+        refs=[],
+        note=f"serialized signed struct {struct.name} reaches a cross-file signing or verification path with {condition}",
+    )
+
+
+def _resolve_a4_findings(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[Finding]:
+    findings = []
+    direct_keys = _direct_class_line_keys(observations)
+    structs = sorted(
+        (struct for rust_file in index.files for struct in rust_file.structs),
+        key=lambda item: (item.path, item.line, item.name),
+    )
+    for struct in structs:
+        if not _serialized_signed_struct(struct):
+            continue
+        fields = {field.lower() for field in struct.fields}
+        tags = fields & ALGORITHM_TAG_FIELDS
+        missing_tag = not tags
+        uses = _a4_struct_uses(index, struct)
+        if not missing_tag:
+            uses = [use for use in uses if not _reads_algorithm_tag(use.function)]
+        if not uses or ("A4", struct.path, struct.line) in direct_keys:
+            continue
+        unique_uses = []
+        seen = set()
+        for use in uses:
+            key = (use.function.path, use.line, use.function.name)
+            if key not in seen:
+                seen.add(key)
+                unique_uses.append(use)
+        findings.append(_a4_finding(struct, unique_uses, missing_tag))
+    return findings
+
+
+def _version_marker_present(body: str) -> bool:
+    for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _mask_rust(body)):
+        lowered = token.lower()
+        parts = [part for part in lowered.split("_") if part]
+        if lowered == "version" or "version" in parts:
+            return True
+        if re.fullmatch(r"v\d+", lowered) or any(re.fullmatch(r"v\d+", part) for part in parts):
+            return True
+    return False
+
+
+def _domain_prefix_present(body: str) -> bool:
+    masked = _mask_rust(body)
+    for match in STRING_OR_BYTES_PREFIX_RE.finditer(body):
+        if not masked[match.start():match.end()].strip():
+            continue
+        value = match.group("bytes") if match.group("bytes") is not None else match.group("string")
+        if ":" in value or re.search(r"(?:^|[-_/])v\d+(?:[-_:]|$)", value, re.IGNORECASE):
+            return True
+    for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", masked):
+        parts = [part for part in token.lower().split("_") if part]
+        if "domain" in parts:
+            return True
+    return False
+
+
+def _unversioned_byte_constructor(function: FnDef) -> bool:
+    return not _version_marker_present(function.body_text) and not _domain_prefix_present(function.body_text)
+
+
+def _is_sign_input_use_name(name: str) -> bool:
+    return re.fullmatch(r"(?:sign|verify)(?:_[A-Za-z0-9_]+)?", name, re.IGNORECASE) is not None
+
+
+def _byte_like_variable(name: str) -> bool:
+    lowered = name.lower()
+    parts = {part for part in lowered.replace("-", "_").split("_") if part}
+    return bool(parts & {"byte", "bytes", "payload", "message", "msg", "data", "input", "preimage"})
+
+
+def _key_or_signature_variable(name: str) -> bool:
+    lowered = name.lower()
+    parts = {part for part in lowered.replace("-", "_").split("_") if part}
+    return bool(parts & {"key", "vk", "sig", "signature", "pubkey"})
+
+
+def _first_call_argument(args: str) -> str:
+    parts = _split_top_level(args)
+    return parts[0] if parts else args
+
+
+def _call_expression_in_text(call: CallSite, text: str) -> bool:
+    compact = re.sub(r"\s+", "", text)
+    candidates = {call.name}
+    if call.call_path:
+        candidates.add(re.sub(r"\s+", "", call.call_path))
+    return any(candidate and candidate in compact for candidate in candidates)
+
+
+def _constructor_calls_on_line(index: RustSymbolIndex, caller: _FunctionKey, line: int, required_text: str | None = None) -> list[_FunctionKey]:
+    function = index.function(caller)
+    resolved = []
+    for call in sorted(function.calls, key=lambda item: (item.line, item.call_path or item.name)):
+        if call.line != line or _is_sign_input_use_name(call.name):
+            continue
+        if required_text is not None and not _call_expression_in_text(call, required_text):
+            continue
+        resolved.extend(index.resolve_call(caller, call))
+    return list(dict.fromkeys(resolved))
+
+
+def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
+    flows = set()
+    for caller in sorted(index._functions):
+        function = index.function(caller)
+        masked = _masked_body(function)
+        sign_uses = tuple(SIGN_INPUT_USE_RE.finditer(masked))
+        for assignment in ASSIGNMENT_RE.finditer(masked):
+            variable = assignment.group("var")
+            if _key_or_signature_variable(variable):
+                continue
+            assignment_line = _body_line(function, assignment.start())
+            variable_re = re.compile(rf"\b{re.escape(variable)}\b")
+            for use in sign_uses:
+                args = use.group("args")
+                if use.start() <= assignment.end() or not variable_re.search(args):
+                    continue
+                variable_in_first_argument = variable_re.search(_first_call_argument(args)) is not None
+                use_line = _body_line(function, use.start())
+                for constructor in _constructor_calls_on_line(index, caller, assignment_line):
+                    if constructor != caller and (variable_in_first_argument or _byte_like_variable(variable)):
+                        flows.add(_ByteFlow(constructor=constructor, caller=caller, line=use_line))
+                break
+        for use in sign_uses:
+            use_line = _body_line(function, use.start())
+            first_argument = _first_call_argument(use.group("args"))
+            for constructor in _constructor_calls_on_line(index, caller, use_line, first_argument):
+                if constructor != caller:
+                    flows.add(_ByteFlow(constructor=constructor, caller=caller, line=use_line))
+    return sorted(flows, key=lambda item: (
+        index.function(item.constructor).path,
+        index.function(item.constructor).line,
+        index.function(item.caller).path,
+        item.line,
+    ))
+
+
+def _named_signing_input_constructor(function: FnDef) -> bool:
+    lowered = function.name.lower()
+    return any(part in lowered for part in SIGNING_INPUT_NAME_PARTS)
+
+
+def _a8_finding(index: RustSymbolIndex, constructor: _FunctionKey, use: _ByteFlow | None) -> Finding:
+    function = index.function(constructor)
+    symbol = index.symbol(constructor)
+    rule_id = "shl.rust.a8.unversioned_signed_bytes"
+    evidence = [
+        Evidence(
+            source="D4",
+            location=f"{function.path}:{function.line}",
+            note=f"{symbol.full_path} constructs signing input bytes without a visible format version or domain-separation prefix",
+        )
+    ]
+    if use is not None:
+        caller = index.function(use.caller)
+        evidence.append(Evidence(
+            source="D4",
+            location=f"{caller.path}:{use.line}",
+            note=f"return value reaches a signing or verification call in {index.symbol(use.caller).full_path}",
+        ))
+    return Finding(
+        id=stable_finding_id(rule_id, function.path, "unresolved-crypto"),
+        rule_id=rule_id,
+        class_name="A8",
+        agility=["A8"],
+        exposure="none",
+        severity="info",
+        confidence="low",
+        algorithm="unresolved-crypto",
+        function="other",
+        locations=[Location(path=function.path, line=function.line)],
+        evidence=evidence,
+        context="undeclared",
+        refs=[],
+        note=f"{symbol.full_path} constructs signed bytes without a visible format version or domain-separation prefix",
+    )
+
+
+def _resolve_a8_findings(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[Finding]:
+    direct_keys = _direct_class_line_keys(observations)
+    flows_by_constructor: dict[_FunctionKey, list[_ByteFlow]] = {}
+    for flow in _byte_flows(index):
+        flows_by_constructor.setdefault(flow.constructor, []).append(flow)
+
+    findings = []
+    for constructor in sorted(index._functions):
+        function = index.function(constructor)
+        if not _unversioned_byte_constructor(function):
+            continue
+        flows = sorted(flows_by_constructor.get(constructor, []), key=lambda item: (index.function(item.caller).path, item.line))
+        if not _named_signing_input_constructor(function) and not flows:
+            continue
+        if ("A8", function.path, function.line) in direct_keys:
+            continue
+        findings.append(_a8_finding(index, constructor, flows[0] if flows else None))
+    return findings
+
+
+def _resolve_agility_findings(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[Finding]:
+    findings = _resolve_a4_findings(index, observations) + _resolve_a8_findings(index, observations)
+    return sorted(findings, key=lambda item: (item.primary_path(), item.primary_line(), item.class_name, item.algorithm, item.rule_id, item.id))
+
+
 def run_rust_crossfile(rust_files: Sequence[RustFile], direct: Iterable[object]) -> list[Finding]:
-    return resolve_wrapper_findings(rust_files, direct)
+    index = build_symbol_index(rust_files)
+    observations = _observations(list(direct))
+    findings = _resolve_wrapper_findings(index, observations) + _resolve_agility_findings(index, observations)
+    return sorted(findings, key=lambda item: (item.primary_path(), item.primary_line(), item.class_name, item.algorithm, item.rule_id, item.id))
