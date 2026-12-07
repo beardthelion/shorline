@@ -10,12 +10,14 @@ CLASS_RANK = {name: index for index, name in enumerate(["Q0", "Q1", "Q2", "Q3", 
 @dataclass(frozen=True)
 class Location:
     path: str
-    line: int
+    line: int | None = None
     end_line: int | None = None
     snippet: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
-        result: dict[str, Any] = {"path": self.path, "line": self.line}
+        result: dict[str, Any] = {"path": self.path}
+        if self.line is not None:
+            result["line"] = self.line
         if self.end_line is not None:
             result["end_line"] = self.end_line
         if self.snippet:
@@ -56,12 +58,18 @@ class Finding:
     ecosystem: str = "rust"
     bom_ref: str | None = None
     cbom_properties: list[dict[str, str]] | None = None
+    cbom_asset_type: str | None = None
+    cbom_protocol_properties: dict[str, Any] | None = None
+    cbom_crypto_functions: list[str] | None = None
+    cbom_source_path: str | None = None
 
     def primary_path(self) -> str:
         return self.locations[0].path if self.locations else ""
 
     def primary_line(self) -> int:
-        return self.locations[0].line if self.locations else 0
+        if not self.locations or self.locations[0].line is None:
+            return 0
+        return self.locations[0].line
 
     def sort_key(self) -> tuple[int, int, str, int, str]:
         return (
@@ -98,6 +106,14 @@ class Finding:
             result["bom_ref"] = self.bom_ref
         if self.cbom_properties is not None:
             result["cbom_properties"] = self.cbom_properties
+        if self.cbom_asset_type is not None:
+            result["cbom_asset_type"] = self.cbom_asset_type
+        if self.cbom_protocol_properties is not None:
+            result["cbom_protocol_properties"] = self.cbom_protocol_properties
+        if self.cbom_crypto_functions is not None:
+            result["cbom_crypto_functions"] = self.cbom_crypto_functions
+        if self.cbom_source_path is not None:
+            result["cbom_source_path"] = self.cbom_source_path
         return result
 
 

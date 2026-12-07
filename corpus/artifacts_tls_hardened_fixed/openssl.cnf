@@ -1,0 +1,5 @@
+[system_default_sect]
+MinProtocol = TLSv1.2
+MaxProtocol = TLSv1.3
+CipherString = ECDHE-RSA-AES256-GCM-SHA384:!RC4:!3DES:!SHA
+Groups = X25519MLKEM768

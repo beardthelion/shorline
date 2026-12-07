@@ -185,6 +185,7 @@ def test_cbom_uses_registry_facts_and_omits_unobserved_platform_facts():
     assert properties["curve"] == "Curve25519"
     assert properties["classicalSecurityLevel"] == 128
     assert properties["nistQuantumSecurityLevel"] == 0
+    assert "cryptoFunctions" not in properties
     assert "executionEnvironment" not in properties
     assert "implementationPlatform" not in properties
 

@@ -235,21 +235,33 @@ def _parse_spki(data: bytes) -> KeyFacts:
     return _facts_from_spki_node(root)
 
 
+DER_SEARCH_DEPTH_CAP = 32
+DER_SEARCH_NODE_CAP = 10000
+
+
 def _find_spki(node: DerNode) -> KeyFacts | None:
     if node.tag != 0x30:
         return None
-    try:
-        for child in _children(node):
+    pending = [(node, 0)]
+    visited = 0
+    while pending:
+        current, depth = pending.pop()
+        if depth > DER_SEARCH_DEPTH_CAP or visited >= DER_SEARCH_NODE_CAP:
+            return None
+        visited += 1
+        try:
+            children = _children(current)
+        except ValueError:
+            continue
+        nested_sequences = []
+        for child in children:
             if child.tag != 0x30:
                 continue
             try:
                 return _facts_from_spki_node(child)
             except ValueError:
-                nested = _find_spki(child)
-                if nested is not None:
-                    return nested
-    except ValueError:
-        return None
+                nested_sequences.append(child)
+        pending.extend((child, depth + 1) for child in reversed(nested_sequences))
     return None
 
 
@@ -277,8 +289,8 @@ def _parse_pkcs8(data: bytes) -> KeyFacts:
     if root.tag != 0x30 or root.end != len(data):
         raise ValueError("private key is not one DER sequence")
     values = _children(root)
-    if len(values) < 3:
-        raise ValueError("private key has too few fields")
+    if len(values) < 3 or values[0].tag != 0x02 or values[2].tag != 0x04:
+        raise ValueError("private key does not have PKCS8 fields")
     algorithm_oid, parameter = _algorithm_identifier(values[1])
     public_key = b""
     if algorithm_oid == OID_RSA_ENCRYPTION and values[2].tag == 0x04:
@@ -308,7 +320,10 @@ def _parse_ec_private_key(data: bytes) -> KeyFacts:
     root = _read_node(data)
     if root.tag != 0x30 or root.end != len(data):
         raise ValueError("EC private key is not one DER sequence")
-    for child in _children(root):
+    values = _children(root)
+    if len(values) < 2 or values[0].tag != 0x02 or values[1].tag != 0x04:
+        raise ValueError("EC private key does not have SEC1 fields")
+    for child in values:
         if child.tag != 0xA0:
             continue
         try:
@@ -417,6 +432,17 @@ def _observations_for_key(facts: KeyFacts, artifact: str, path: str, line: int, 
             label={"md5": "MD5", "sha1": "SHA-1"}[weak_digest],
             artifact=artifact,
         ))
+    weak_rsa = facts.algorithm.startswith("rsa-") and facts.bits is not None and facts.bits < 2048
+    if weak_rsa:
+        observations.append(Observation(
+            algorithm=facts.algorithm,
+            function=facts.function,
+            class_name="Q1",
+            path=path,
+            line=line,
+            label=facts.label,
+            artifact=artifact,
+        ))
     observations.append(Observation(
         algorithm=facts.algorithm,
         function=facts.function,
@@ -491,16 +517,8 @@ def _openssh_public_observations(text: str, path: str) -> list[Observation]:
                 blob = base64.b64decode(tokens[index + 1], validate=True)
                 facts = _ssh_facts(blob)
             except (ValueError, binascii.Error):
-                break
-            observations.append(Observation(
-                algorithm=facts.algorithm,
-                function=facts.function,
-                class_name=_class_for_key(facts, "openssh-public-key"),
-                path=path,
-                line=number,
-                label=facts.label,
-                artifact="openssh-public-key",
-            ))
+                continue
+            observations.extend(_observations_for_key(facts, "openssh-public-key", path, number))
             break
     return observations
 
@@ -553,6 +571,69 @@ def _tls_group_values(line: str) -> list[str]:
     return []
 
 
+def _canonical_tls_group(group: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", group.lower())
+
+
+def _cipher_list_text(line: str) -> str:
+    match = re.search(
+        r"(?:SSL-DEFAULT-(?:BIND|SERVER)-CIPHERS|SSL_CIPHERS|CIPHERSTRING|CIPHERS\b)\s*(?:=\s*)?\s*([^;]+)",
+        line,
+        re.IGNORECASE,
+    )
+    if not match:
+        return ""
+    raw = match.group(1).strip()
+    if raw[:1] in {"'", '"'}:
+        quote = raw[0]
+        end = raw.find(quote, 1)
+        return raw[1:end] if end > 0 else raw[1:]
+    return raw.split(None, 1)[0] if raw else ""
+
+
+def _weak_cipher_algorithms(token: str) -> set[str]:
+    upper = token.upper().lstrip("!-+")
+    weak = set()
+    if "RC4" in upper:
+        weak.add("rc4")
+    if "3DES" in upper or "DES-CBC3" in upper:
+        weak.add("3des")
+    if re.search(r"(?<![A-Z0-9])SHA1?(?![A-Z0-9])", upper):
+        weak.add("sha1")
+    return weak
+
+
+def _cipher_selector_matches(token: str, selector: str) -> bool:
+    if token.upper() == selector.upper():
+        return True
+    return bool(_weak_cipher_algorithms(token) & _weak_cipher_algorithms(selector))
+
+
+def _enabled_cipher_tokens(cipher_list: str) -> list[str]:
+    enabled: list[str] = []
+    banned: list[str] = []
+    for raw_token in re.split(r"[:,\s]+", cipher_list):
+        token = raw_token.strip().strip("'\"[],;")
+        if not token:
+            continue
+        operator = token[0] if token[0] in "!-+" else ""
+        body = token[1:] if operator else token
+        if not body:
+            continue
+        if operator == "!":
+            enabled = [item for item in enabled if not _cipher_selector_matches(item, body)]
+            banned.append(body)
+            continue
+        if operator == "-":
+            enabled = [item for item in enabled if not _cipher_selector_matches(item, body)]
+            continue
+        if any(_cipher_selector_matches(body, selector) for selector in banned):
+            continue
+        if body not in enabled:
+            enabled.append(body)
+    return enabled
+
+
 def _tls_config_observations(text: str, path: str) -> list[Observation]:
     observations = []
     for number, original_line in enumerate(text.splitlines(), 1):
@@ -562,8 +643,10 @@ def _tls_config_observations(text: str, path: str) -> list[Observation]:
         groups = _tls_group_values(line)
         if groups:
             normalized = [group.lower().replace("_", "-") for group in groups]
-            hybrid = any("mlkem" in group for group in normalized)
-            if hybrid:
+            canonical = [_canonical_tls_group(group) for group in groups]
+            exact_hybrid_index = next((index for index, group in enumerate(canonical) if group == "x25519mlkem768"), None)
+            hybrid_index = exact_hybrid_index if exact_hybrid_index is not None else next((index for index, group in enumerate(canonical) if "mlkem" in group), None)
+            if exact_hybrid_index is not None:
                 observations.append(Observation(
                     algorithm="x25519mlkem768",
                     function="key-establishment",
@@ -572,6 +655,17 @@ def _tls_config_observations(text: str, path: str) -> list[Observation]:
                     line=number,
                     label="X25519MLKEM768",
                     artifact="tls-config",
+                ))
+            elif hybrid_index is not None:
+                observations.append(Observation(
+                    algorithm="unresolved-crypto",
+                    function="other",
+                    class_name="Q10",
+                    path=path,
+                    line=number,
+                    label=groups[hybrid_index],
+                    artifact="tls-config",
+                    confidence="low",
                 ))
             else:
                 seen = set()
@@ -591,7 +685,11 @@ def _tls_config_observations(text: str, path: str) -> list[Observation]:
                         agility=("A7",),
                     ))
         upper = line.upper()
-        if re.search(r"(?:SSL_PROTOCOLS|SSL-DEFAULT-(?:BIND|SERVER)-OPTIONS|SSLVERSION|MIN_VERSION)", upper) and re.search(r"TLSV1(?:\.0|\.1)?(?!\d|\.)", upper):
+        version_directive = re.search(
+            r"(?:SSL_PROTOCOLS|SSL-DEFAULT-(?:BIND|SERVER)-OPTIONS|SSLVERSION|MIN[_-]VERSION|MIN[_-]?PROTOCOL|MAX[_-]?PROTOCOL)",
+            upper,
+        )
+        if version_directive and re.search(r"TLSV1(?:\.0|\.1)?(?!\d|\.)", upper):
             observations.append(Observation(
                 algorithm="unresolved-crypto",
                 function="other",
@@ -601,13 +699,16 @@ def _tls_config_observations(text: str, path: str) -> list[Observation]:
                 label="TLS 1.0/1.1",
                 artifact="tls-config",
             ))
-        if re.search(r"(?:SSL_CIPHERS|CIPHERSTRING|CIPHERS\b|SSL-DEFAULT-(?:BIND|SERVER)-CIPHERS)", upper):
+        cipher_list = _cipher_list_text(line)
+        if cipher_list:
+            enabled = _enabled_cipher_tokens(cipher_list)
+            weak = set().union(*(_weak_cipher_algorithms(token) for token in enabled)) if enabled else set()
             cipher_observations = []
-            if "3DES" in upper or "DES-CBC3" in upper:
+            if "3des" in weak:
                 cipher_observations.append(("3des", "block-cipher", "3DES"))
-            if "RC4" in upper:
+            if "rc4" in weak:
                 cipher_observations.append(("rc4", "stream-cipher", "RC4"))
-            if re.search(r"(?<![A-Z0-9])SHA(?![A-Z0-9])", upper):
+            if "sha1" in weak:
                 cipher_observations.append(("sha1", "hash", "SHA-1"))
             for algorithm, function, label in cipher_observations:
                 observations.append(Observation(
@@ -630,8 +731,10 @@ def _finding(observation: Observation, registry: Registry) -> Finding:
         note = f"{observation.label} enables a hybrid post-quantum TLS key exchange group"
     elif observation.artifact == "tls-config" and observation.class_name == "Q1":
         note = f"{observation.label} in TLS configuration is classically weak"
-    elif observation.class_name == "Q1":
+    elif observation.class_name == "Q1" and observation.artifact == "certificate" and observation.algorithm in {"md5", "sha1"}:
         note = f"{observation.label} signature digest in a {artifact_text} is classically weak"
+    elif observation.class_name == "Q1":
+        note = f"{observation.label} in a {artifact_text} is classically weak"
     elif observation.class_name == "Q0":
         note = f"{observation.label} in a {artifact_text} is post-quantum inventory"
     elif observation.class_name == "Q6":

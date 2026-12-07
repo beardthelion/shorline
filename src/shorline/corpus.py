@@ -79,8 +79,8 @@ def _matches(label: dict, finding: Finding) -> bool:
             all(
                 (key != "path" or location.path == label[key])
                 and (key != "line" or location.line == label[key])
-                and (key != "line_min" or location.line >= label[key])
-                and (key != "line_max" or location.line <= label[key])
+                and (key != "line_min" or (location.line is not None and location.line >= label[key]))
+                and (key != "line_max" or (location.line is not None and location.line <= label[key]))
                 for key in location_keys
             )
             for location in finding.locations

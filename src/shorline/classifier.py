@@ -139,7 +139,7 @@ def deduplicate_findings(findings: list[Finding]) -> list[Finding]:
             if location_key not in seen_locations:
                 existing.locations.append(location)
                 seen_locations.add(location_key)
-        existing.locations.sort(key=lambda location: (location.path, location.line, location.end_line or location.line))
+        existing.locations.sort(key=lambda location: (location.path, location.line or 0, location.end_line or location.line or 0))
         seen_evidence = {(item.source, item.location, item.note) for item in existing.evidence}
         for item in finding.evidence:
             evidence_key = (item.source, item.location, item.note)
@@ -161,7 +161,11 @@ def suppress_bounded_signature_overlap(findings: list[Finding]) -> list[Finding]
             if other.primary_path() != finding.primary_path() or other.algorithm != finding.algorithm:
                 continue
             for finding_location in finding.locations:
+                if finding_location.line is None:
+                    continue
                 for location in other.locations:
+                    if location.line is None:
+                        continue
                     end = location.end_line or location.line
                     if location.line <= finding_location.line <= end:
                         suppressed_locations.add((finding_location.path, finding_location.line, finding_location.end_line))

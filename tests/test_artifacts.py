@@ -329,3 +329,160 @@ def test_repeated_openssh_key_lines_emit_one_cbom_asset(tmp_path):
 
     assert len(assets) == 1
     assert len(assets[0]["evidence"]["occurrences"]) == 2
+
+
+def rsa_modulus(bits):
+    byte_count = bits // 8
+    return b"\x00" + b"\x80" + b"\x01" * (byte_count - 1)
+
+
+def test_deeply_nested_der_certificate_input_does_not_abort_scan(tmp_path):
+    key = spki(EC_PUBLIC_KEY, oid_hex(SECP256R1), b"\x04" + b"\x06" * 64)
+    nested = key
+    for _ in range(2000):
+        nested = seq(nested)
+    (tmp_path / "nested.der").write_bytes(certificate(nested, ECDSA_WITH_SHA256))
+    (tmp_path / "valid.pem").write_text(pem("PUBLIC KEY", key))
+
+    findings, inventory = scan_artifacts(tmp_path, registry())
+
+    assert [finding.locations[0].path for finding in findings] == ["valid.pem"]
+    assert findings[0].algorithm == "ecdsa-p256"
+    assert len(inventory) == 1
+
+
+def test_rsa_1024_is_q1_in_addition_to_certificate_role(tmp_path):
+    key = spki(RSA_ENCRYPTION, null(), rsa_public_key(rsa_modulus(1024)))
+    (tmp_path / "weak-rsa.crt").write_bytes(certificate(key, SHA256_WITH_RSA))
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    rsa_findings = [item for item in findings if item.algorithm == "rsa-sign"]
+
+    assert {item.class_name for item in rsa_findings} == {"Q1", "Q6"}
+
+
+def test_rsa_1024_private_key_and_openssh_key_are_q1_in_addition_to_identity_role(tmp_path):
+    modulus = rsa_modulus(1024)
+    private_der = seq(integer(b"\x00"), integer(modulus), integer((65537).to_bytes(3, "big")))
+    (tmp_path / "weak.key").write_text(pem("RSA PRIVATE KEY", private_der))
+    rsa_blob = ssh_string(b"ssh-rsa") + ssh_string((65537).to_bytes(3, "big")) + ssh_string(modulus)
+    (tmp_path / "authorized_keys").write_text("ssh-rsa " + base64.b64encode(rsa_blob).decode() + " legacy\n")
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    rsa_findings = [item for item in findings if item.algorithm == "rsa-sign"]
+
+    assert any("weak.key" in evidence.location and finding.class_name == "Q1" for finding in rsa_findings for evidence in finding.evidence)
+    assert any("weak.key" in evidence.location and finding.class_name == "Q5" for finding in rsa_findings for evidence in finding.evidence)
+    assert any("authorized_keys" in evidence.location and finding.class_name == "Q1" for finding in rsa_findings for evidence in finding.evidence)
+    assert any("authorized_keys" in evidence.location and finding.class_name == "Q5" for finding in rsa_findings for evidence in finding.evidence)
+
+
+def test_traditional_rsa_and_ec_private_key_formats_are_positive_and_redacted(tmp_path):
+    modulus = rsa_modulus(2048)
+    rsa_private_der = seq(integer(b"\x00"), integer(modulus), integer((65537).to_bytes(3, "big")))
+    rsa_pem = pem("RSA PRIVATE KEY", rsa_private_der)
+    (tmp_path / "rsa.key").write_text(rsa_pem)
+    ec_private_der = seq(
+        integer(b"\x01"),
+        octet_string(b"\x07" * 32),
+        tlv(0xA0, oid_hex(SECP256R1)),
+    )
+    ec_pem = pem("EC PRIVATE KEY", ec_private_der)
+    (tmp_path / "ec.key").write_text(ec_pem)
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    by_path = {finding.locations[0].path: finding for finding in findings}
+    rendered = json.dumps([finding.to_dict() for finding in findings])
+
+    assert by_path["rsa.key"].algorithm == "rsa-sign"
+    assert "RSA-2048" in by_path["rsa.key"].evidence[0].note
+    assert not any(finding.algorithm == "rsa-sign" and finding.class_name == "Q1" for finding in findings)
+    assert by_path["ec.key"].algorithm == "ecdsa-p256"
+    assert rsa_pem.splitlines()[1] not in rendered
+    assert ec_pem.splitlines()[1] not in rendered
+
+
+def test_rsa_public_key_and_x25519_public_key_formats_are_positive(tmp_path):
+    (tmp_path / "rsa.pubkey.pem").write_text(pem("RSA PUBLIC KEY", rsa_public_key(rsa_modulus(2048))))
+    x25519_key = spki("2b656e", None, b"\x01" * 32)
+    (tmp_path / "x25519.pem").write_text(pem("PUBLIC KEY", x25519_key))
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    by_path = {finding.locations[0].path: finding for finding in findings}
+
+    assert by_path["rsa.pubkey.pem"].algorithm == "rsa-sign"
+    assert by_path["rsa.pubkey.pem"].class_name == "Q5"
+    assert by_path["x25519.pem"].algorithm == "x25519"
+    assert by_path["x25519.pem"].class_name == "Q2"
+
+
+def test_oversize_artifact_is_skipped_even_when_it_contains_key_material(tmp_path):
+    key = spki(EC_PUBLIC_KEY, oid_hex(SECP256R1), b"\x04" + b"\x08" * 64)
+    content = pem("PUBLIC KEY", key) + ("# padding\n" * (1024 * 1024 // 10))
+    (tmp_path / "oversize.pem").write_text(content)
+
+    findings, inventory = scan_artifacts(tmp_path, registry())
+
+    assert findings == []
+    assert inventory == []
+
+
+def test_unknown_mlkem_hybrid_is_not_mislabeled_as_x25519mlkem768(tmp_path):
+    (tmp_path / "openssl.cnf").write_text("Groups = SecP256r1MLKEM768:X25519\n")
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    assert not any(item.algorithm == "x25519mlkem768" for item in findings)
+    assert not any(item.class_name == "Q3" for item in findings)
+    unknown = next(item for item in findings if item.class_name == "Q10")
+    assert unknown.algorithm == "unresolved-crypto"
+    assert "SecP256r1MLKEM768" in unknown.evidence[0].note
+
+
+def test_negated_tls_cipher_tokens_do_not_report_disabled_algorithms(tmp_path):
+    (tmp_path / "openssl.cnf").write_text(
+        "CipherString = ECDHE-RSA-AES256-GCM-SHA384:!RC4:!3DES:!SHA\n"
+    )
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    assert not any(item.class_name == "Q1" for item in findings)
+
+
+def test_positive_tls_cipher_tokens_still_report_enabled_weak_algorithms(tmp_path):
+    (tmp_path / "openssl.cnf").write_text(
+        "CipherString = ECDHE-RSA-RC4-SHA:ECDHE-RSA-3DES-EDE-CBC-SHA\n"
+    )
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    q1 = [item for item in findings if item.class_name == "Q1"]
+
+    assert {item.algorithm for item in q1} == {"3des", "rc4", "sha1"}
+
+
+def test_openssl_min_max_protocol_directives_detect_only_legacy_versions(tmp_path):
+    (tmp_path / "openssl.cnf").write_text(
+        "MinProtocol = TLSv1.0\n"
+        "MaxProtocol = TLSv1.1\n"
+    )
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    legacy_lines = {item.locations[0].line for item in findings if item.class_name == "Q1"}
+    assert legacy_lines == {1, 2}
+
+    (tmp_path / "openssl.cnf").write_text(
+        "MinProtocol = TLSv1.2\n"
+        "MaxProtocol = TLSv1.3\n"
+    )
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+    assert not any(item.class_name == "Q1" for item in findings)
+
+
+def test_malformed_openssh_token_does_not_hide_later_valid_key_on_line(tmp_path):
+    blob = ssh_string(b"ssh-ed25519") + ssh_string(b"\x01" * 32)
+    encoded = base64.b64encode(blob).decode()
+    (tmp_path / "authorized_keys").write_text(f"ssh-ed25519 AAAA ssh-ed25519 {encoded} host\n")
+
+    findings, _inventory = scan_artifacts(tmp_path, registry())
+
+    assert any(item.algorithm == "ed25519" for item in findings)

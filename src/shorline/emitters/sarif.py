@@ -35,35 +35,35 @@ def _result(finding: Finding) -> dict[str, object]:
     primary = finding.locations[0] if finding.locations else None
     locations = []
     if primary is not None:
-        region: dict[str, object] = {"startLine": primary.line}
+        region: dict[str, object] = {}
+        if primary.line is not None:
+            region["startLine"] = primary.line
         if primary.end_line is not None:
             region["endLine"] = primary.end_line
         if primary.snippet:
             region["snippet"] = {"text": primary.snippet[:500]}
-        locations.append(
-            {
-                "physicalLocation": {
-                    "artifactLocation": {"uri": primary.path},
-                    "region": region,
-                }
-            }
-        )
+        physical: dict[str, object] = {"artifactLocation": {"uri": primary.path}}
+        if region:
+            physical["region"] = region
+        locations.append({"physicalLocation": physical})
     related = []
     related_id = 1
     for location in finding.locations[1:]:
-        region: dict[str, object] = {"startLine": location.line}
+        region: dict[str, object] = {}
+        if location.line is not None:
+            region["startLine"] = location.line
         if location.end_line is not None:
             region["endLine"] = location.end_line
         if location.snippet:
             region["snippet"] = {"text": location.snippet[:500]}
+        physical_location: dict[str, object] = {"artifactLocation": {"uri": location.path}}
+        if region:
+            physical_location["region"] = region
         related.append(
             {
                 "id": related_id,
                 "message": {"text": "additional finding location"},
-                "physicalLocation": {
-                    "artifactLocation": {"uri": location.path},
-                    "region": region,
-                },
+                "physicalLocation": physical_location,
             }
         )
         related_id += 1

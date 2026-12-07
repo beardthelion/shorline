@@ -29,7 +29,9 @@ def render_human(result: ScanResult) -> str:
         for finding in sorted(group, key=lambda item: item.sort_key()):
             emitted.add(id(finding))
             location = finding.locations[0] if finding.locations else None
-            where = f"{location.path}:{location.line}" if location else "<no location>"
+            where = "<no location>"
+            if location:
+                where = f"{location.path}:{location.line}" if location.line is not None else location.path
             lines.append(f"  [{finding.class_name}] {finding.severity:<6} {finding.note}")
             lines.append(f"    {where}  confidence: {finding.confidence}  evidence: {'+'.join(sorted({item.source for item in finding.evidence}))}")
             for agility in finding.agility:

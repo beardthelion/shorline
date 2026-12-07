@@ -34,3 +34,8 @@ rule_id = "shl.artifact.q1.tls_config.sha1"
 class = "Q1"
 algorithm = "sha1"
 path = "haproxy.cfg"
+
+[[expect]]
+rule_id = "shl.artifact.q1.tls_config.unresolved_crypto"
+class = "Q1"
+path = "openssl.cnf"

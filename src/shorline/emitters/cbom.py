@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import copy
 import json
 from collections import defaultdict
 from urllib.parse import quote
@@ -32,26 +33,10 @@ PRIMITIVE_BY_FUNCTION = {
 }
 
 
-def _crypto_functions(finding: Finding) -> list[str]:
-    text = " ".join([finding.note, *(item.note for item in finding.evidence)]).lower()
-    if finding.function == "signature":
-        functions = []
-        if "sign" in text:
-            functions.append("sign")
-        if "verify" in text:
-            functions.append("verify")
-        return functions or ["sign", "verify"]
-    if finding.function == "hash":
-        return ["digest"]
-    if finding.function == "mac":
-        return ["tag"]
-    if finding.function == "kdf":
-        return ["keyderive"]
-    if finding.function == "kem":
-        return ["encapsulate", "decapsulate"]
-    if finding.function in {"aead", "block-cipher", "stream-cipher", "pke", "key-establishment"}:
-        return ["encrypt", "decrypt"]
-    return []
+def _crypto_functions(finding: Finding) -> list[str] | None:
+    if finding.cbom_crypto_functions is not None:
+        return list(finding.cbom_crypto_functions)
+    return None
 
 
 def _properties(finding: Finding | None) -> list[dict[str, str]]:
@@ -115,7 +100,7 @@ def _algorithm_properties(
             properties[cbom_name] = value
     if finding is not None:
         functions = _crypto_functions(finding)
-        if functions:
+        if functions is not None:
             properties["cryptoFunctions"] = functions
     return properties
 
@@ -132,11 +117,17 @@ def _crypto_component(
     registry_entries: dict[str, object],
     bom_ref: str,
 ) -> dict[str, object]:
-    is_protocol = finding is not None and finding.class_name in {"Q3", "Q4"}
-    crypto_properties: dict[str, object] = {"assetType": "protocol" if is_protocol else "algorithm"}
-    if is_protocol:
-        crypto_properties["protocolProperties"] = {"type": "tls"}
-    else:
+    imported_asset_type = finding.cbom_asset_type if finding is not None else None
+    is_protocol = imported_asset_type == "protocol" or imported_asset_type is None and finding is not None and finding.class_name in {"Q3", "Q4"}
+    asset_type = imported_asset_type or ("protocol" if is_protocol else "algorithm")
+    crypto_properties: dict[str, object] = {"assetType": asset_type}
+    if asset_type == "protocol":
+        if finding is not None and finding.cbom_protocol_properties is not None:
+            crypto_properties["protocolProperties"] = copy.deepcopy(finding.cbom_protocol_properties)
+        elif imported_asset_type is None:
+            crypto_properties["protocolProperties"] = {"type": "tls"}
+    imported_functions = finding is not None and finding.cbom_crypto_functions is not None
+    if asset_type == "algorithm" or imported_functions:
         crypto_properties["algorithmProperties"] = _algorithm_properties(function, finding, registry_entries, algorithm)
     item = InventoryItem(algorithm=algorithm, function=function, locations=locations, crate=crate, version=version, ecosystem=ecosystem)
     component: dict[str, object] = {
@@ -169,13 +160,11 @@ def render_cbom(result: ScanResult) -> str:
     components: list[dict[str, object]] = []
     used_bom_refs: set[str] = set()
 
-    def unique_bom_ref(base: str, disambiguator: str) -> str:
+    def unique_bom_ref(base: str, _disambiguator: str) -> str:
         candidate = base
-        if candidate in used_bom_refs:
-            candidate = f"{base}:{disambiguator}"
         suffix = 2
         while candidate in used_bom_refs:
-            candidate = f"{base}:{disambiguator}:{suffix}"
+            candidate = f"{base}:{suffix}"
             suffix += 1
         used_bom_refs.add(candidate)
         return candidate

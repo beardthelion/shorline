@@ -1,15 +1,29 @@
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from shorline.classifier import DEFAULT_EXPOSURE, DEFAULT_SEVERITY
 from shorline.ids import stable_finding_id
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
 from shorline.registry import Registry
+
+CBOM_SIZE_CAP_BYTES = 4 * 1024 * 1024
+CBOM_JSON_DEPTH_CAP = 64
+CBOM_COMPONENT_CAP = 10000
+CBOM_PROPERTY_COUNT_CAP = 100
+CBOM_PROPERTY_NAME_CAP = 256
+CBOM_PROPERTY_VALUE_CAP = 1024
+SECRET_VALUE_PATTERN = re.compile(
+    r"(?:-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----|\b(?:RSA|EC|OPENSSH|PGP|ENCRYPTED)?[-_ ]*PRIVATE[-_ ]*KEY\b|openssh-key-v1)",
+    re.IGNORECASE,
+)
 
 
 class CbomImportError(RuntimeError):
@@ -29,6 +43,8 @@ class ImportedCrypto:
     properties: tuple[dict[str, str], ...]
     refs: tuple[str, ...]
     source_path: str
+    protocol_properties: dict[str, Any] | None
+    crypto_functions: list[str] | None
 
 
 def _compact(text: str) -> str:
@@ -158,8 +174,8 @@ def _occurrences(component: dict[str, Any]) -> tuple[Location, ...]:
     for item in occurrences:
         if not isinstance(item, dict) or not isinstance(item.get("location"), str):
             continue
-        line = item.get("line", 1)
-        locations.append(Location(path=item["location"].lstrip("./"), line=line if isinstance(line, int) and line > 0 else 1))
+        line = item.get("line")
+        locations.append(Location(path=item["location"], line=line if isinstance(line, int) and line > 0 else None))
     return tuple(locations)
 
 
@@ -168,36 +184,129 @@ def _properties(component: dict[str, Any]) -> tuple[dict[str, str], ...]:
     if not isinstance(values, list):
         return ()
     properties = []
-    for item in values:
-        if isinstance(item, dict) and isinstance(item.get("name"), str) and isinstance(item.get("value"), str):
-            properties.append({"name": item["name"], "value": item["value"]})
+    for item in values[:CBOM_PROPERTY_COUNT_CAP]:
+        if not isinstance(item, dict) or not isinstance(item.get("name"), str) or not isinstance(item.get("value"), str):
+            continue
+        name = item["name"][:CBOM_PROPERTY_NAME_CAP]
+        value = item["value"]
+        if SECRET_VALUE_PATTERN.search(value):
+            value = "[redacted secret-shaped value]"
+        elif len(value) > CBOM_PROPERTY_VALUE_CAP:
+            value = "[omitted oversized value]"
+        properties.append({"name": name, "value": value})
     return tuple(properties)
 
 
-def load_external_cbom(path: Path, registry: Registry) -> list[ImportedCrypto]:
+def _json_depth(value: Any) -> int:
+    maximum = 1
+    pending = [(value, 1)]
+    while pending:
+        current, depth = pending.pop()
+        maximum = max(maximum, depth)
+        if isinstance(current, dict):
+            pending.extend((item, depth + 1) for item in current.values())
+        elif isinstance(current, list):
+            pending.extend((item, depth + 1) for item in current)
+    return maximum
+
+
+def _load_json_document(path: Path) -> dict[str, Any]:
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        size = path.stat().st_size
+    except OSError as exc:
         raise CbomImportError(f"cannot import CBOM {path}: {exc}") from exc
-    if not isinstance(raw, dict) or raw.get("bomFormat") != "CycloneDX":
+    if size > CBOM_SIZE_CAP_BYTES:
+        raise CbomImportError(f"cannot import CBOM {path}: input exceeds {CBOM_SIZE_CAP_BYTES} bytes")
+    try:
+        text = path.read_text(encoding="utf-8")
+        raw = json.loads(text)
+    except (OSError, UnicodeDecodeError, ValueError, RecursionError) as exc:
+        raise CbomImportError(f"cannot import CBOM {path}: {exc}") from exc
+    if not isinstance(raw, dict):
+        raise CbomImportError(f"cannot import CBOM {path}: input is not a CycloneDX document")
+    if _json_depth(raw) > CBOM_JSON_DEPTH_CAP:
+        raise CbomImportError(f"cannot import CBOM {path}: input nesting exceeds {CBOM_JSON_DEPTH_CAP} levels")
+    return raw
+
+
+def _crypto_properties(component: dict[str, Any]) -> dict[str, Any]:
+    crypto = component.get("cryptoProperties", {})
+    return crypto if isinstance(crypto, dict) else {}
+
+
+def _algorithm_reference(component: dict[str, Any], components_by_ref: dict[str, dict[str, Any]], registry: Registry) -> str | None:
+    crypto = _crypto_properties(component)
+    references = []
+    certificate = crypto.get("certificateProperties", {}) if isinstance(crypto.get("certificateProperties"), dict) else {}
+    related = crypto.get("relatedCryptoMaterialProperties", {}) if isinstance(crypto.get("relatedCryptoMaterialProperties"), dict) else {}
+    if certificate:
+        references.extend((certificate.get("subjectPublicKeyRef"), certificate.get("signatureAlgorithmRef")))
+    if related:
+        references.append(related.get("algorithmRef"))
+    for reference in references:
+        if not isinstance(reference, str):
+            continue
+        target = components_by_ref.get(reference)
+        if target is None:
+            continue
+        target_crypto = _crypto_properties(target)
+        if target_crypto.get("assetType") != "algorithm":
+            continue
+        algorithm = _map_algorithm(target, registry)
+        if algorithm != "unresolved-crypto":
+            return algorithm
+    return None
+
+
+def _protocol_properties(crypto: dict[str, Any]) -> dict[str, Any] | None:
+    value = crypto.get("protocolProperties")
+    return copy.deepcopy(value) if isinstance(value, dict) else None
+
+
+def _crypto_functions(crypto: dict[str, Any]) -> list[str] | None:
+    algorithm_properties = crypto.get("algorithmProperties", {}) if isinstance(crypto.get("algorithmProperties"), dict) else {}
+    value = algorithm_properties.get("cryptoFunctions")
+    if isinstance(value, list) and all(isinstance(item, str) for item in value):
+        return list(value)
+    return None
+
+
+def load_external_cbom(path: Path, registry: Registry) -> list[ImportedCrypto]:
+    raw = _load_json_document(path)
+    if raw.get("bomFormat") != "CycloneDX":
         raise CbomImportError(f"cannot import CBOM {path}: input is not a CycloneDX document")
     if raw.get("specVersion") != "1.6":
         raise CbomImportError(f"cannot import CBOM {path}: specVersion must be 1.6")
-    components = raw.get("components")
+    components = raw.get("components", [])
     if not isinstance(components, list):
         raise CbomImportError(f"cannot import CBOM {path}: components must be a list")
+    if len(components) > CBOM_COMPONENT_CAP:
+        raise CbomImportError(f"cannot import CBOM {path}: component count exceeds {CBOM_COMPONENT_CAP}")
+
+    crypto_components = [
+        component
+        for component in components
+        if isinstance(component, dict) and component.get("type") == "cryptographic-asset"
+    ]
+    components_by_ref = {
+        component["bom-ref"]: component
+        for component in crypto_components
+        if isinstance(component.get("bom-ref"), str)
+    }
+    try:
+        document_key = hashlib.sha256(path.resolve().as_posix().encode()).hexdigest()[:12]
+    except OSError:
+        document_key = hashlib.sha256(path.as_posix().encode()).hexdigest()[:12]
 
     imported = []
-    for index, component in enumerate(components):
-        if not isinstance(component, dict) or component.get("type") != "cryptographic-asset":
-            continue
-        algorithm = _map_algorithm(component, registry)
+    for index, component in enumerate(crypto_components):
+        crypto = _crypto_properties(component)
+        asset_type = str(crypto.get("assetType", "algorithm"))
+        algorithm = _algorithm_reference(component, components_by_ref, registry) or _map_algorithm(component, registry)
         entry = registry.entries.get(algorithm)
         function = entry.function if entry else "other"
-        crypto = component.get("cryptoProperties", {}) if isinstance(component.get("cryptoProperties"), dict) else {}
-        asset_type = str(crypto.get("assetType", "algorithm"))
         locations = _occurrences(component)
-        bom_ref = str(component.get("bom-ref") or f"external-crypto:{index}")
+        bom_ref = str(component.get("bom-ref") or f"external-crypto:{document_key}:{index}")
         imported.append(ImportedCrypto(
             algorithm=algorithm,
             function=function,
@@ -210,19 +319,34 @@ def load_external_cbom(path: Path, registry: Registry) -> list[ImportedCrypto]:
             properties=_properties(component),
             refs=tuple(entry.refs if entry else []),
             source_path=path.as_posix(),
+            protocol_properties=_protocol_properties(crypto),
+            crypto_functions=_crypto_functions(crypto),
         ))
     return imported
 
 
 def _normalized_import_path(path: str, scan_root: Path) -> str:
-    cleaned = path.removeprefix("file://").lstrip("./")
+    cleaned = path
+    if cleaned.startswith("file://"):
+        cleaned = unquote(urlsplit(cleaned).path)
+    elif cleaned.startswith("./"):
+        cleaned = cleaned[2:]
     candidate = Path(cleaned)
     if candidate.is_absolute():
         try:
             return candidate.resolve().relative_to(scan_root.resolve()).as_posix()
         except (OSError, ValueError):
-            return candidate.as_posix().lstrip("/")
+            return candidate.as_posix()
     return candidate.as_posix()
+
+
+def _format_location(path: str, line: int | None) -> str:
+    return f"{path}:{line}" if line is not None else path
+
+
+def _imported_id_key(item: ImportedCrypto, primary: Location | None) -> str:
+    line = primary.line if primary is not None else None
+    return f"{item.algorithm}:{item.bom_ref}:{item.source_path}:{line if line is not None else 'no-line'}"
 
 
 def _finding(item: ImportedCrypto, scan_root: Path) -> Finding:
@@ -231,10 +355,11 @@ def _finding(item: ImportedCrypto, scan_root: Path) -> Finding:
         for location in item.locations
     ]
     primary_path = locations[0].path if locations else item.bom_ref
+    primary = locations[0] if locations else None
     rule_id = f"shl.cbom.{item.class_name.lower()}.{item.algorithm.replace('-', '_')}"
-    evidence_location = f"{primary_path}:{locations[0].line}" if locations else f"{item.source_path}:1"
+    evidence_location = _format_location(primary.path, primary.line) if primary else item.source_path
     return Finding(
-        id=stable_finding_id(rule_id, primary_path, item.algorithm),
+        id=stable_finding_id(rule_id, primary_path, _imported_id_key(item, primary)),
         rule_id=rule_id,
         class_name=item.class_name,
         agility=[],
@@ -251,6 +376,10 @@ def _finding(item: ImportedCrypto, scan_root: Path) -> Finding:
         ecosystem="external",
         bom_ref=item.bom_ref,
         cbom_properties=list(item.properties),
+        cbom_asset_type=item.asset_type,
+        cbom_protocol_properties=copy.deepcopy(item.protocol_properties) if item.protocol_properties is not None else None,
+        cbom_crypto_functions=list(item.crypto_functions) if item.crypto_functions is not None else None,
+        cbom_source_path=item.source_path,
     )
 
 
@@ -258,45 +387,60 @@ def _dedup_key(finding: Finding) -> set[tuple[str, str]]:
     return {(finding.algorithm, location.path) for location in finding.locations}
 
 
+def _imported_location_keys(finding: Finding) -> set[tuple[str, str | None, str | None, str | None, int | None]]:
+    source = finding.cbom_source_path
+    reference = finding.bom_ref
+    if not finding.locations:
+        return {(finding.algorithm, reference, source, None, None)}
+    return {
+        (finding.algorithm, reference, source, location.path, location.line)
+        for location in finding.locations
+    }
+
+
 def merge_external_cbom(result: ScanResult, imported: list[ImportedCrypto]) -> int:
     scan_root = Path(result.scan_root)
     native_keys = set()
+    imported_keys = set()
     for finding in result.findings:
-        native_keys.update(_dedup_key(finding))
+        if finding.bom_ref is None:
+            native_keys.update(_dedup_key(finding))
+        else:
+            imported_keys.update(_imported_location_keys(finding))
     inventory_keys = {
         (item.algorithm, item.function, location.path, location.line, item.crate, item.version)
         for item in result.inventory
         for location in item.locations
     }
     merged = 0
-    imported_keys = {
-        (finding.algorithm, finding.bom_ref)
-        for finding in result.findings
-        if finding.bom_ref is not None
-    }
-    for item in sorted(imported, key=lambda value: (value.algorithm, value.bom_ref)):
+    for item in sorted(imported, key=lambda value: (value.algorithm, value.bom_ref, value.source_path)):
         finding = _finding(item, scan_root)
-        if not finding.locations and (finding.algorithm, finding.bom_ref) in imported_keys:
-            continue
-        if finding.locations:
-            unique_locations = [
-                location for location in finding.locations
-                if (finding.algorithm, location.path) not in native_keys
-            ]
+        if not finding.locations:
+            locationless_key = (finding.algorithm, finding.bom_ref, finding.cbom_source_path, None, None)
+            if locationless_key in imported_keys:
+                continue
+        else:
+            unique_locations = []
+            seen_locations = set()
+            for location in finding.locations:
+                import_key = (finding.algorithm, finding.bom_ref, finding.cbom_source_path, location.path, location.line)
+                if (finding.algorithm, location.path) in native_keys or import_key in imported_keys or import_key in seen_locations:
+                    continue
+                seen_locations.add(import_key)
+                unique_locations.append(location)
             if not unique_locations:
                 continue
             if len(unique_locations) != len(finding.locations):
                 finding.locations = unique_locations
                 primary = unique_locations[0]
-                finding.id = stable_finding_id(finding.rule_id, primary.path, finding.algorithm)
+                finding.id = stable_finding_id(finding.rule_id, primary.path, _imported_id_key(item, primary))
                 finding.evidence = [Evidence(
                     source="CBOM",
-                    location=f"{primary.path}:{primary.line}",
+                    location=_format_location(primary.path, primary.line),
                     note=f"imported cryptographic asset {item.name}",
                 )]
         result.findings.append(finding)
-        imported_keys.add((finding.algorithm, finding.bom_ref))
-        native_keys.update(_dedup_key(finding))
+        imported_keys.update(_imported_location_keys(finding))
         merged += 1
         for location in finding.locations:
             key = (finding.algorithm, finding.function, location.path, location.line, None, None)
@@ -310,7 +454,7 @@ def merge_external_cbom(result: ScanResult, imported: list[ImportedCrypto]) -> i
             ))
             inventory_keys.add(key)
         if not finding.locations:
-            key = (finding.algorithm, finding.function, "", 0, None, None)
+            key = (finding.algorithm, finding.function, "", None, None, None)
             if key not in inventory_keys:
                 result.inventory.append(InventoryItem(algorithm=finding.algorithm, function=finding.function, ecosystem="external"))
                 inventory_keys.add(key)

@@ -1,0 +1,19 @@
+fixed_twin_of = "artifacts_tls_config"
+
+[[expect]]
+rule_id = "shl.artifact.q4.tls_config.x25519mlkem768"
+class = "Q4"
+algorithm = "x25519mlkem768"
+path = "openssl.cnf"
+
+[[forbid]]
+rule_id = "shl.artifact.q1.tls_config.unresolved_crypto"
+
+[[forbid]]
+rule_id = "shl.artifact.q1.tls_config.3des"
+
+[[forbid]]
+rule_id = "shl.artifact.q1.tls_config.rc4"
+
+[[forbid]]
+rule_id = "shl.artifact.q1.tls_config.sha1"
