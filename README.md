@@ -1,6 +1,6 @@
 # shorline
 
-Status: Phase 2 multi-language scanner. Supports Rust, Go, JavaScript, TypeScript, and Python, non-source cryptographic artifacts, external CBOM merge, a policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
+Status: Phase 2 multi-language scanner. Supports Rust, Go, JavaScript, TypeScript, and Python, non-source cryptographic artifacts, external CBOM merge, cross-file Rust wrapper and agility analysis, a policy engine, CycloneDX 1.6 CBOM, SARIF 2.1.0, human report, labeled corpus validator, and Twigpine validation report.
 
 shorline is a static scanner that inventories the cryptography in a Rust, Go, JavaScript, TypeScript, or Python codebase and classifies each use by what a quantum computer would do to it. It reads language manifests and lockfiles (`Cargo.lock`, `Cargo.toml`, `go.mod`, `package-lock.json`, `pnpm-lock.yaml`, `uv.lock`, `poetry.lock`, and `requirements.txt`) plus source. It also reads PEM and DER certificates and keys, OpenSSH public and private key headers, and TLS configuration files. It emits native JSON, a CycloneDX 1.6 CBOM, SARIF 2.1.0, and a human report. It never builds, executes, or contacts the target.
 
@@ -28,6 +28,8 @@ $ shorline scan /path/to/project --merge-cbom theia.cbom.json --merge-cbom sonar
 ```
 
 Non-source artifact scanning is static and redacting: private key bodies are never copied into native JSON, human output, CBOM, or SARIF. Findings report only path, line, key type or algorithm, and key size when it can be parsed. Artifact evidence is tagged `D5`; imported external evidence is tagged `CBOM`.
+
+Rust analysis also includes a bounded cross-file pass over parsed source structure. It propagates cryptographic classifications through local helper wrappers and `pub use` aliases, distinguishes bounded-freshness signature verification as Q7, and reports cross-file missing or unenforced algorithm tags (A4) plus unversioned signing bytes (A8). The pass is static, deterministic, depth-bounded, and does not invoke Rust tooling.
 
 The human report goes to standard output unless native JSON is written there. Exit codes are `0` for no unsuppressed gating finding, `1` for at least one gating finding, and `2` for an operational or input error.
 

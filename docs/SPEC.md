@@ -134,7 +134,7 @@ SHL-7.2 D2, `Cargo.toml`. Parse manifests (package, workspace, dependencies, fea
 
 SHL-7.3 D3, source rules. Semgrep Community Edition rules over `*.rs`. Each rule has an ID, a class or agility class, a registry key, and a pattern. Rules must be validated on labeled corpus instances (SHL-16) before shipping. Semgrep is chosen to match the author's other audit tools and to keep language 2 cheap.
 
-SHL-7.4 D4, configuration in code. Explicit provider installation (for example `aws_lc_rs::default_provider().install_default()`), TLS client or server config builders, and group or cipher suite lists. Detected by D3 rules, and cross-checked against D2.
+SHL-7.4 D4, configuration and structure in code. Explicit provider installation (for example `aws_lc_rs::default_provider().install_default()`), TLS client or server config builders, and group or cipher suite lists. Detected by D3 rules, and cross-checked against D2. D4 also includes the bounded Rust structural pass: local wrapper and `pub use` propagation, cross-file algorithm-tag checks, and signing-byte format checks. It never invokes Rust tooling and never executes target code.
 
 SHL-7.5 D5, non-source artifacts. PEM and DER certificates and keys, OpenSSH public and private key headers, and TLS configuration files are parsed directly without executing external tools. Private key material is never copied into any output. Binary inputs larger than 1 MiB are skipped.
 
@@ -275,9 +275,9 @@ OQ-4 (Settled) Hybrid recognition: **catalog flag per crate/feature plus targete
 
 OQ-5 (Settled) Feature resolution without `cargo`: **direct `Cargo.toml` feature parsing by default, plus an optional `--cargo-metadata PATH` input** accepting a user-supplied `cargo metadata` JSON file. The tool itself never invokes `cargo`, preserving SHL-17.1.
 
-OQ-6 (Settled) Aliasing and re-exports: **in-file import/alias matching only in Phase 1** (whatever Semgrep Community handles natively). Cross-crate re-exports are out of scope for MVP and noted as a static-only limitation in the report footer.
+OQ-6 (Settled) Aliasing and re-exports: **in-file import/alias matching only in Phase 1** (whatever Semgrep Community handles natively). Phase 2 adds the bounded cross-file structural pass for local wrappers and `pub use` aliases. Cross-crate re-exports remain out of scope and are a static-only limitation.
 
-OQ-7 (Settled) Cross-file reasoning: **defer cross-file checks (A8 and the cross-file half of A4) to Phase 2** (via a small syntax-tree pass), keeping Phase 1 strictly within Semgrep Community's single-file capabilities.
+OQ-7 (Settled) Cross-file reasoning: **Phase 1 defers cross-file checks (A8 and the cross-file half of A4) to Phase 2** (via a small syntax-tree pass), keeping Phase 1 strictly within Semgrep Community's single-file capabilities. The Phase 2 pass implements those checks without invoking Rust tooling.
 
 OQ-8 (Settled) CycloneDX version and upstreaming: **target CycloneDX 1.6 as the default** (with 1.7 as an opt-in once confirmed identical for the fields in SHL-12). Any upstream proposal for `shorline:` properties waits for the owner's explicit decision after Phase 1.
 
