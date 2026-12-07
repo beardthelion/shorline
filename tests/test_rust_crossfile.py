@@ -401,6 +401,110 @@ def test_method_wrapper_resolves_receiver_type_across_files():
     assert findings[0].primary_line() == 2
 
 
+def test_use_alias_and_module_import_resolve_wrapper_calls():
+    encrypt = parse_rust_source(
+        "pub fn seal(payload: &[u8]) {\n"
+        "    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n"
+        "}\n",
+        "src/encrypt.rs",
+    )
+    alias_caller = parse_rust_source(
+        "use crate::encrypt::seal as encrypt_seal;\n"
+        "pub fn store_pin(pin: &[u8]) {\n"
+        "    encrypt_seal(pin);\n"
+        "}\n",
+        "src/pin.rs",
+    )
+    module_caller = parse_rust_source(
+        "use crate::encrypt as encryption;\n"
+        "pub fn store_pin(pin: &[u8]) {\n"
+        "    encryption::seal(pin);\n"
+        "}\n",
+        "src/pin.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q2.crypto_box_seal",
+        "Q2",
+        "x25519",
+        "src/encrypt.rs",
+        2,
+    )
+
+    alias_findings = run_rust_crossfile([encrypt, alias_caller], [direct])
+    module_findings = run_rust_crossfile([encrypt, module_caller], [direct])
+
+    assert len(alias_findings) == 1
+    assert alias_findings[0].primary_line() == 3
+    assert len(module_findings) == 1
+    assert module_findings[0].primary_line() == 3
+
+
+def test_function_scoped_use_does_not_shadow_module_function_elsewhere():
+    encrypt = parse_rust_source(
+        "pub fn seal(payload: &[u8]) {\n"
+        "    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n"
+        "}\n",
+        "src/encrypt.rs",
+    )
+    caller = parse_rust_source(
+        "fn seal(payload: &[u8]) {}\n"
+        "fn imported() {\n"
+        "    use crate::encrypt::seal;\n"
+        "    seal(&[]);\n"
+        "}\n"
+        "fn local() {\n"
+        "    seal(&[]);\n"
+        "}\n",
+        "src/pin.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q2.crypto_box_seal",
+        "Q2",
+        "x25519",
+        "src/encrypt.rs",
+        2,
+    )
+
+    findings = run_rust_crossfile([encrypt, caller], [direct])
+
+    assert [(item.primary_path(), item.primary_line()) for item in findings] == [("src/pin.rs", 4)]
+
+
+def test_use_alias_disambiguates_same_named_workspace_wrappers():
+    first = parse_rust_source(
+        "pub fn seal(payload: &[u8]) {\n"
+        "    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n"
+        "}\n",
+        "crates/crypto-one/src/encrypt.rs",
+    )
+    second = parse_rust_source(
+        "pub fn seal(payload: &[u8]) {\n"
+        "    other::seal(payload);\n"
+        "}\n",
+        "crates/crypto_two/src/encrypt.rs",
+    )
+    caller = parse_rust_source(
+        "use crypto_one::encrypt::seal;\n"
+        "pub fn store_pin(pin: &[u8]) {\n"
+        "    seal(pin);\n"
+        "}\n",
+        "crates/app/src/pin.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q2.crypto_box_seal",
+        "Q2",
+        "x25519",
+        "crates/crypto-one/src/encrypt.rs",
+        2,
+    )
+
+    findings = run_rust_crossfile([first, second, caller], [direct])
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "crates/app/src/pin.rs"
+    assert findings[0].primary_line() == 3
+
+
 def test_symbol_index_is_deterministic_and_includes_functions_and_reexports():
     rust_files, _observation = q2_workspace()
 

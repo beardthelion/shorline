@@ -52,7 +52,7 @@ class FnDef:
 
 
 @dataclass(frozen=True)
-class ReExport:
+class UseBinding:
     alias: str
     target: str
     path: str
@@ -64,13 +64,15 @@ class RustFile:
     path: str
     structs: list[StructDef] = field(default_factory=list)
     functions: list[FnDef] = field(default_factory=list)
-    reexports: list[ReExport] = field(default_factory=list)
+    reexports: list[UseBinding] = field(default_factory=list)
+    imports: list[UseBinding] = field(default_factory=list)
 
 
 STRUCT_RE = re.compile(r"\bstruct\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)")
 FN_RE = re.compile(r"\bfn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)")
 IMPL_RE = re.compile(r"\bimpl\b")
-PUB_USE_RE = re.compile(r"\bpub\s+use\b")
+PUB_USE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+use\b")
+USE_RE = re.compile(r"\buse\b")
 DERIVE_RE = re.compile(r"#\s*\[\s*derive\s*\((.*?)\)\s*\]", re.DOTALL)
 LIFETIME_RE = re.compile(r"'[A-Za-z_][A-Za-z0-9_]*(?!')")
 LIFETIME_APOSTROPHE = "\ue000"
@@ -526,7 +528,7 @@ def _use_tree_entries(masked: str, start: int, end: int, delimiters: dict[int, i
     return [(alias, target, alias_index)]
 
 
-def _parse_reexports(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[ReExport]:
+def _parse_reexports(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[UseBinding]:
     reexports = []
     for match in PUB_USE_RE.finditer(masked):
         if _inside_ranges(match.start(), test_ranges):
@@ -535,8 +537,21 @@ def _parse_reexports(masked: str, path: str, starts: list[int], test_ranges: lis
         if end == -1:
             continue
         for alias, target, index in _use_tree_entries(masked, match.end(), end, delimiters):
-            reexports.append(ReExport(alias=alias, target=target, path=path, line=_line_at(starts, index)))
+            reexports.append(UseBinding(alias=alias, target=target, path=path, line=_line_at(starts, index)))
     return reexports
+
+
+def _parse_imports(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[UseBinding]:
+    imports = []
+    for match in USE_RE.finditer(masked):
+        if _inside_ranges(match.start(), test_ranges):
+            continue
+        end = masked.find(";", match.end())
+        if end == -1:
+            continue
+        for alias, target, index in _use_tree_entries(masked, match.end(), end, delimiters):
+            imports.append(UseBinding(alias=alias, target=target, path=path, line=_line_at(starts, index)))
+    return imports
 
 
 def parse_rust_source(text: str, path: str) -> RustFile:
@@ -552,6 +567,7 @@ def parse_rust_source(text: str, path: str) -> RustFile:
         structs=_parse_structs(masked, path, starts, test_ranges, delimiters),
         functions=_parse_functions(masked, text, path, starts, test_ranges, impl_regions, delimiters),
         reexports=_parse_reexports(masked, path, starts, test_ranges, delimiters),
+        imports=_parse_imports(masked, path, starts, test_ranges, delimiters),
     )
 
 

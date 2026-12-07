@@ -103,6 +103,16 @@ def _module_path(path: str) -> str:
     return "::".join(parts)
 
 
+def _crate_name(path: str) -> str:
+    parts = list(PurePosixPath(path).parts)
+    if "src" not in parts:
+        return ""
+    src_index = len(parts) - 1 - parts[::-1].index("src")
+    if src_index == 0:
+        return ""
+    return parts[src_index - 1].replace("-", "_")
+
+
 def _function_key(function: FnDef) -> _FunctionKey:
     return (function.path, function.line, function.impl_type or "", function.name)
 
@@ -138,15 +148,23 @@ class RustSymbolIndex:
         self.files = tuple(sorted(rust_files, key=lambda item: item.path))
         self.module_by_path = {item.path: _module_path(item.path) for item in self.files}
         self._functions: dict[_FunctionKey, FnDef] = {}
+        self._crate_name_by_key: dict[_FunctionKey, str] = {}
         self._symbols: dict[_FunctionKey, RustSymbol] = {}
         self._paths: dict[str, list[_FunctionKey]] = {}
         self._aliases: dict[str, list[str]] = {}
+        self._imports_by_file: dict[str, dict[str, list[tuple[str, _FunctionKey | None]]]] = {}
+        self._crate_names = {
+            name
+            for name in (_crate_name(item.path) for item in self.files)
+            if name
+        }
 
         for rust_file in self.files:
             module = self.module_by_path[rust_file.path]
             for function in rust_file.functions:
                 key = _function_key(function)
                 self._functions[key] = function
+                self._crate_name_by_key[key] = _crate_name(rust_file.path)
                 parts = [part for part in (module, function.impl_type, function.name) if part]
                 full_path = "::".join(parts)
                 self._symbols[key] = RustSymbol(full_path=full_path, module_path=module, function=function)
@@ -154,6 +172,16 @@ class RustSymbolIndex:
             for reexport in rust_file.reexports:
                 alias_path = _join_path(module, reexport.alias)
                 self._aliases.setdefault(alias_path, []).append(_reexport_target(reexport.target, module))
+            imports: dict[str, list[tuple[str, _FunctionKey | None]]] = {}
+            for use_import in rust_file.imports:
+                containing = []
+                for function in rust_file.functions:
+                    if function.line <= use_import.line <= function.end_line:
+                        containing.append((function.end_line - function.line, -function.line, _function_key(function)))
+                owner = sorted(containing)[0][2] if containing else None
+                target = _reexport_target(use_import.target, module)
+                imports.setdefault(use_import.alias, []).append((target, owner))
+            self._imports_by_file[rust_file.path] = imports
 
         self._alias_keys: dict[str, list[_FunctionKey]] = {}
         for alias in sorted(self._aliases):
@@ -185,11 +213,19 @@ class RustSymbolIndex:
                 matches.extend(keys)
         return list(dict.fromkeys(matches))
 
+    def _split_local_crate_prefix(self, path: str) -> tuple[str, str]:
+        parts = path.split("::")
+        if len(parts) > 1 and parts[0] in self._crate_names:
+            return parts[0], "::".join(parts[1:])
+        return "", path
+
     def _resolve_aliased_target(self, target: str, seen: frozenset[str]) -> list[_FunctionKey]:
-        target = _clean_rust_path(target)
+        crate_prefix, target = self._split_local_crate_prefix(_clean_rust_path(target))
         if target in seen:
             return []
         direct = self._paths.get(target, []) or self._suffix_keys(target)
+        if crate_prefix:
+            direct = [key for key in direct if self._crate_name_by_key[key] == crate_prefix]
         if direct:
             return list(direct)
         resolved = []
@@ -214,8 +250,31 @@ class RustSymbolIndex:
                     matches.extend(self._resolve_module_alias_path(replaced, seen | {path}))
         return list(dict.fromkeys(matches))
 
-    def _resolve_path(self, path: str, caller_module: str) -> list[_FunctionKey]:
+    def _import_targets(self, function: FnDef, alias: str) -> list[str]:
+        entries = self._imports_by_file.get(function.path, {}).get(alias, [])
+        caller_key = _function_key(function)
+        scoped = [target for target, owner in entries if owner == caller_key]
+        if scoped:
+            return list(dict.fromkeys(scoped))
+        module_scoped = [target for target, owner in entries if owner is None]
+        return list(dict.fromkeys(module_scoped))
+
+    def _rewrite_import_path(self, path: str, function: FnDef) -> str | None:
+        root, separator, rest = path.partition("::")
+        if not separator:
+            return None
+        targets = self._import_targets(function, root)
+        if len(targets) != 1:
+            return None
+        return f"{targets[0]}::{rest}"
+
+    def _resolve_path(self, path: str, caller_module: str, function: FnDef) -> list[_FunctionKey]:
         path = path.strip().removeprefix("::")
+        rewritten = self._rewrite_import_path(path, function)
+        return self._resolve_expanded_path(rewritten or path, caller_module)
+
+    def _resolve_expanded_path(self, path: str, caller_module: str) -> list[_FunctionKey]:
+        crate_prefix, path = self._split_local_crate_prefix(path.strip().removeprefix("::"))
         candidates = []
         if path.startswith("crate::"):
             candidates.append(path.removeprefix("crate::"))
@@ -226,7 +285,7 @@ class RustSymbolIndex:
             candidates.append(_join_path(parent, path.removeprefix("super::")))
         else:
             candidates.append(path)
-            if caller_module and "::" in path:
+            if not crate_prefix and caller_module and "::" in path:
                 candidates.append(_join_path(caller_module, path))
 
         keys = []
@@ -237,6 +296,8 @@ class RustSymbolIndex:
         if not keys:
             keys.extend(self._resolve_module_alias_path(path.removeprefix("crate::"), frozenset()))
         keys = list(dict.fromkeys(keys))
+        if crate_prefix:
+            keys = [key for key in keys if self._crate_name_by_key[key] == crate_prefix]
         return keys if len(keys) == 1 else []
 
     def _receiver_type(self, function: FnDef, receiver: str) -> str:
@@ -271,7 +332,7 @@ class RustSymbolIndex:
                 if not function.impl_type:
                     return []
                 type_path = _join_path(module, function.impl_type)
-        return self._resolve_path(f"{type_path}::{call.name}", module)
+        return self._resolve_path(f"{type_path}::{call.name}", module, function)
 
     def resolve_call(self, caller: _FunctionKey, call: CallSite) -> list[_FunctionKey]:
         function = self._functions[caller]
@@ -279,7 +340,14 @@ class RustSymbolIndex:
         if call.receiver:
             return self._resolve_method(caller, call)
         if "::" in (call.call_path or ""):
-            return self._resolve_path(call.call_path or call.name, module)
+            return self._resolve_path(call.call_path or call.name, module, function)
+
+        import_targets = self._import_targets(function, call.name)
+        if import_targets:
+            if len(import_targets) != 1:
+                return []
+            imported = self._resolve_aliased_target(import_targets[0], frozenset())
+            return imported if len(imported) == 1 else []
 
         same_module = self._exact_keys(_join_path(module, call.name))
         if len(same_module) == 1:

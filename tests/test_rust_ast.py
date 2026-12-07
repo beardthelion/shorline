@@ -149,6 +149,18 @@ pub use nested::{
     assert all(item.path == "src/lib.rs" for item in parsed.reexports)
 
 
+def test_use_imports_include_aliased_and_braced_targets():
+    source = 'use crate::encrypt::seal as encrypt_seal;\nuse nested::{\n    alpha,\n    beta as bee,\n};\n'
+
+    parsed = parse_rust_source(source, "src/lib.rs")
+
+    assert [(item.alias, item.target, item.line) for item in parsed.imports] == [
+        ("encrypt_seal", "crate::encrypt::seal", 1),
+        ("alpha", "nested::alpha", 3),
+        ("bee", "nested::beta", 4),
+    ]
+
+
 def test_deeply_nested_functions_are_bounded():
     depth = 12
     source = "fn outer() {" + "".join(f"fn nested{index}() {{" for index in range(depth)) + "}" * (depth + 1)
