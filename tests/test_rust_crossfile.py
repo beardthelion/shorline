@@ -1995,3 +1995,31 @@ def test_block_import_does_not_resolve_call_on_closing_brace_line():
     resolved = [bool(index.resolve_call(key, call)) for call in sorted(caller_fn.calls, key=lambda item: item.offset) if call.name == "seal"]
 
     assert resolved == [True, False]
+
+
+def test_unresolved_plain_calls_do_not_rescan_every_function_path():
+    count = 4000
+    files = [
+        parse_rust_source(f"pub fn f{index}() {{\n    missing_{index}();\n    other::thing();\n}}\n", f"src/m{index}.rs")
+        for index in range(count)
+    ]
+    observation = CryptoObservation(class_name="Q2", algorithm="x25519", path="src/m0.rs", line=2)
+
+    started = time.perf_counter()
+    run_rust_crossfile(files, [observation])
+
+    assert time.perf_counter() - started < 5.0
+
+
+def test_plain_call_falls_back_to_unique_suffix_match_only():
+    unique = parse_rust_source("pub fn seal() {}\n", "src/crypto/encrypt.rs")
+    first = parse_rust_source("pub fn open() {}\n", "src/a.rs")
+    second = parse_rust_source("pub fn open() {}\n", "src/b.rs")
+    caller = parse_rust_source("pub fn caller() {\n    seal();\n    open();\n    thing::seal();\n}\n", "src/caller.rs")
+    index = build_symbol_index([unique, first, second, caller])
+    caller_fn = caller.functions[0]
+    key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
+
+    resolved = {call.call_path: [index.symbol(item).full_path for item in index.resolve_call(key, call)] for call in caller_fn.calls}
+
+    assert resolved == {"seal": ["crypto::encrypt::seal"], "open": [], "thing::seal": []}

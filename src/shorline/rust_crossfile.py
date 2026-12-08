@@ -204,6 +204,9 @@ class RustSymbolIndex:
                 imports.setdefault(use_import.alias, []).append((target, owner, use_import.scope_start_offset, use_import.scope_end_offset))
             self._imports_by_file[rust_file.path] = imports
 
+        self._paths_by_name: dict[str, list[str]] = {}
+        for full_path in sorted(self._paths):
+            self._paths_by_name.setdefault(full_path.rsplit("::", 1)[-1], []).append(full_path)
         self._alias_keys: dict[str, list[_FunctionKey]] = {}
         for alias in sorted(self._aliases):
             keys = []
@@ -229,9 +232,9 @@ class RustSymbolIndex:
             return []
         suffix = f"::{path}"
         matches = []
-        for full_path, keys in sorted(self._paths.items()):
+        for full_path in self._paths_by_name.get(path.rsplit("::", 1)[-1], ()):
             if full_path.endswith(suffix):
-                matches.extend(keys)
+                matches.extend(self._paths[full_path])
         return list(dict.fromkeys(matches))
 
     def _split_local_crate_prefix(self, path: str) -> tuple[str, str]:
@@ -435,9 +438,8 @@ class RustSymbolIndex:
         if self._has_function_scoped_import(function, call.name):
             return []
         matches = []
-        for full_path, keys in sorted(self._paths.items()):
-            if full_path == call.name or full_path.endswith(f"::{call.name}"):
-                matches.extend(key for key in keys if not self._functions[key].impl_type)
+        for full_path in self._paths_by_name.get(call.name, ()):
+            matches.extend(key for key in self._paths[full_path] if not self._functions[key].impl_type)
         matches = list(dict.fromkeys(matches))
         return matches if len(matches) == 1 else []
 

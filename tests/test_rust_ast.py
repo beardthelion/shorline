@@ -430,3 +430,50 @@ def test_cfg_test_item_boundary_ignores_semicolon_inside_parameter_type():
 
     assert test_line_ranges(source) == [(1, 4)]
     assert [item.name for item in parse_rust_source(source, "src/lib.rs").functions] == ["production"]
+
+
+@pytest.mark.parametrize("shape", [
+    "impl ",
+    "struct A ",
+    "fn a() ",
+    "#[derive(Serialize)] struct A ",
+    "impl X { fn f() {} }\n",
+])
+def test_repeated_item_tokens_parse_in_linear_time(shape):
+    text = shape * (200_000 // len(shape))
+
+    started = time.perf_counter()
+    parse_rust_source(text, "src/lib.rs")
+
+    assert time.perf_counter() - started < 3.0
+
+
+def test_functions_after_deeply_nested_impls_parse_in_linear_time():
+    count = 6000
+    text = "impl X {\n" * count + "}\n" * count + "fn f() {}\n" * count
+
+    started = time.perf_counter()
+    rust_file = parse_rust_source(text, "src/lib.rs")
+
+    assert time.perf_counter() - started < 3.0
+    assert {item.impl_type for item in rust_file.functions} == {None}
+
+
+def test_function_takes_innermost_enclosing_impl_type():
+    rust_file = parse_rust_source(
+        "impl Outer {\n"
+        "    fn a() {}\n"
+        "    fn inner_scope() {\n"
+        "        impl Inner {\n"
+        "            fn b() {}\n"
+        "        }\n"
+        "    }\n"
+        "    fn c() {}\n"
+        "}\n"
+        "fn d() {}\n",
+        "src/lib.rs",
+    )
+
+    assert [(item.name, item.impl_type) for item in rust_file.functions] == [
+        ("a", "Outer"), ("inner_scope", "Outer"), ("b", "Inner"), ("c", "Outer"), ("d", None),
+    ]

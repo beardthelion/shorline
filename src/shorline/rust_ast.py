@@ -85,7 +85,7 @@ MACRO_RULES_RE = re.compile(r"\bmacro_rules\s*!\s*(?:r#)?[A-Za-z_][A-Za-z0-9_]*"
 MACRO_INVOKE_RE = re.compile(r"(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*[A-Za-z_][A-Za-z0-9_]*\s*!\s*([{[(])")
 PUB_USE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+use\b")
 USE_RE = re.compile(r"\buse\b")
-DERIVE_RE = re.compile(r"#\s*\[\s*derive\s*\((.*?)\)\s*\]", re.DOTALL)
+DERIVE_RE = re.compile(r"#\s*\[\s*derive\s*\(([^\]#]*?)\)\s*\]")
 LIFETIME_RE = re.compile(r"'[A-Za-z_][A-Za-z0-9_]*(?!')")
 LIFETIME_APOSTROPHE = "\ue000"
 CONTROL_WORDS = {
@@ -171,6 +171,47 @@ def _matching_delimiter(text: str, start: int, opening: str, closing: str, pairs
 
 def _compact_spaces(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
+
+
+@dataclass(frozen=True)
+class _ScanTables:
+    """Per-file lookup tables, each built in one pass, so item scans never rescan the text."""
+
+    signature_stops: list[int | None]
+    next_struct_stop: list[int | None]
+    angle_pairs: dict[int, int]
+
+
+def _scan_tables(masked: str, delimiters: dict[int, int]) -> _ScanTables:
+    length = len(masked)
+    signature_stops: list[int | None] = [None] * (length + 1)
+    next_struct_stop: list[int | None] = [None] * (length + 1)
+    for index in range(length - 1, -1, -1):
+        char = masked[index]
+        next_struct_stop[index] = index if char in "{();" else next_struct_stop[index + 1]
+        if char in "{;":
+            signature_stops[index] = index
+        elif char in "([":
+            close = delimiters.get(index)
+            signature_stops[index] = None if close is None else signature_stops[close + 1]
+        else:
+            signature_stops[index] = signature_stops[index + 1]
+    angle_pairs = {}
+    stack = []
+    for match in re.finditer(r"[<>]", masked):
+        index = match.start()
+        if masked[index] == "<":
+            stack.append(index)
+        elif stack and (index == 0 or masked[index - 1] != "-"):
+            angle_pairs[stack.pop()] = index
+    return _ScanTables(signature_stops, next_struct_stop, angle_pairs)
+
+
+def _previous_non_space(masked: str, index: int) -> int:
+    cursor = index - 1
+    while cursor >= 0 and masked[cursor].isspace():
+        cursor -= 1
+    return cursor
 
 
 def _inside_ranges(index: int, ranges: list[tuple[int, int]]) -> bool:
@@ -289,11 +330,13 @@ def _innermost_braces(masked: str, delimiters: dict[int, int], indices: list[int
     return innermost
 
 
-def _derive_list(masked: str, start: int) -> list[str]:
-    boundary = max(masked.rfind(";", 0, start), masked.rfind("{", 0, start), masked.rfind("}", 0, start))
-    prefix = masked[boundary + 1:start]
+def _derive_list(masked: str, start: int, boundaries: list[int], attributes: list[re.Match[str]], attribute_starts: list[int]) -> list[str]:
+    position = bisect_left(boundaries, start) - 1
+    boundary = boundaries[position] if position >= 0 else -1
     derives = []
-    for attribute in DERIVE_RE.finditer(prefix):
+    for attribute in attributes[bisect_right(attribute_starts, boundary):bisect_left(attribute_starts, start)]:
+        if attribute.end() > start:
+            continue
         derives.extend(_compact_spaces(part) for part in _split_top_level(attribute.group(1)) if _compact_spaces(part))
     return derives
 
@@ -309,14 +352,22 @@ def _struct_fields(body: str) -> list[str]:
     return fields
 
 
-def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str) -> list[StructDef]:
+def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str, tables: _ScanTables) -> list[StructDef]:
     structs = []
-    for match in STRUCT_RE.finditer(masked):
+    matches = list(STRUCT_RE.finditer(masked))
+    attributes = list(DERIVE_RE.finditer(masked))
+    attribute_starts = [attribute.start() for attribute in attributes]
+    item_boundaries = sorted(
+        [match.start() for match in re.finditer(r"[;{}]", masked)]
+        + [match.start() + len("struct") - 1 for match in matches]
+    )
+    for position, match in enumerate(matches):
         if _inside_ranges(match.start(), test_ranges):
             continue
-        cursor = match.end()
-        while cursor < len(masked) and masked[cursor] not in "{();":
-            cursor += 1
+        next_struct = matches[position + 1].start() if position + 1 < len(matches) else len(masked)
+        cursor = tables.next_struct_stop[match.end()]
+        if cursor is None or cursor > next_struct:
+            cursor = len(masked)
         fields: list[str] = []
         if cursor < len(masked) and masked[cursor] == "{":
             end = _matching_delimiter(masked, cursor, "{", "}", delimiters)
@@ -328,28 +379,19 @@ def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[
             path=path,
             line=_line_at(starts, match.start()),
             fields=fields,
-            derives=_derive_list(masked, match.start()),
+            derives=_derive_list(masked, match.start(), item_boundaries, attributes, attribute_starts),
             module=_module_at(module_regions, match.start(), base_module),
         ))
     return structs
 
 
-def _skip_generics(masked: str, cursor: int) -> int:
+def _skip_generics(masked: str, cursor: int, angle_pairs: dict[int, int]) -> int:
     while cursor < len(masked) and masked[cursor].isspace():
         cursor += 1
     if cursor >= len(masked) or masked[cursor] != "<":
         return cursor
-    depth = 0
-    while cursor < len(masked):
-        char = masked[cursor]
-        if char == "<":
-            depth += 1
-        elif char == ">" and (cursor == 0 or masked[cursor - 1] != "-"):
-            depth -= 1
-            if depth == 0:
-                return cursor + 1
-        cursor += 1
-    return cursor
+    close = angle_pairs.get(cursor)
+    return len(masked) if close is None else close + 1
 
 
 def _split_parameter(part: str) -> tuple[str, str] | None:
@@ -388,27 +430,6 @@ def _parse_params(text: str) -> list[tuple[str, str]]:
     return params
 
 
-def _signature_brace(masked: str, cursor: int) -> int | None:
-    round_depth = 0
-    square_depth = 0
-    while cursor < len(masked):
-        char = masked[cursor]
-        if char == "(":
-            round_depth += 1
-        elif char == ")":
-            round_depth = max(0, round_depth - 1)
-        elif char == "[":
-            square_depth += 1
-        elif char == "]":
-            square_depth = max(0, square_depth - 1)
-        elif char == ";" and round_depth == square_depth == 0:
-            return None
-        elif char == "{" and round_depth == square_depth == 0:
-            return cursor
-        cursor += 1
-    return None
-
-
 def _strip_leading_generics(header: str) -> str:
     cursor = 0
     while cursor < len(header) and header[cursor].isspace():
@@ -441,16 +462,19 @@ def _impl_type(header: str) -> str | None:
     return match.group(1)
 
 
-def _impl_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[tuple[int, int, str]]:
+def _impl_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int], tables: _ScanTables) -> list[tuple[int, int, str]]:
     regions = []
-    for match in IMPL_RE.finditer(masked):
+    matches = list(IMPL_RE.finditer(masked))
+    for position, match in enumerate(matches):
         if _inside_ranges(match.start(), test_ranges):
             continue
-        prefix = masked[:match.start()].rstrip()
-        if prefix.endswith("->") or (prefix and prefix[-1] in "(:,="):
+        previous = _previous_non_space(masked, match.start())
+        if previous >= 0 and (masked[previous] in "(:,=" or (masked[previous] == ">" and previous > 0 and masked[previous - 1] == "-")):
             continue
-        brace = _signature_brace(masked, match.end())
-        if brace is None:
+        brace = tables.signature_stops[match.end()]
+        if brace is None or masked[brace] != "{":
+            continue
+        if position + 1 < len(matches) and matches[position + 1].start() < brace:
             continue
         end = _matching_delimiter(masked, brace, "{", "}", delimiters)
         if end is None:
@@ -498,9 +522,12 @@ def _extract_calls(body: str, path: str, starts: list[int], offset: int, exclude
     return calls
 
 
-def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str) -> list[FnDef]:
+def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str, tables: _ScanTables) -> list[FnDef]:
     functions = []
     active_function_ends = []
+    ordered_impls = sorted(impl_regions)
+    impl_cursor = 0
+    open_impls: list[tuple[int, int, str]] = []
     for match in FN_RE.finditer(masked):
         while active_function_ends and match.start() > active_function_ends[-1]:
             active_function_ends.pop()
@@ -508,7 +535,7 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
             continue
         if _inside_ranges(match.start(), test_ranges):
             continue
-        cursor = _skip_generics(masked, match.end())
+        cursor = _skip_generics(masked, match.end(), tables.angle_pairs)
         while cursor < len(masked) and masked[cursor].isspace():
             cursor += 1
         if cursor >= len(masked) or masked[cursor] != "(":
@@ -516,17 +543,21 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
         params_end = _matching_delimiter(masked, cursor, "(", ")", delimiters)
         if params_end is None:
             continue
-        brace = _signature_brace(masked, params_end + 1)
-        if brace is None:
+        brace = tables.signature_stops[params_end + 1]
+        if brace is None or masked[brace] != "{":
             continue
         end = _matching_delimiter(masked, brace, "{", "}", delimiters)
         if end is None:
             continue
-        impl_type = None
-        for impl_start, impl_end, candidate in sorted(impl_regions, reverse=True):
-            if impl_start < match.start() < impl_end:
-                impl_type = candidate
-                break
+        while impl_cursor < len(ordered_impls) and ordered_impls[impl_cursor][0] < match.start():
+            region = ordered_impls[impl_cursor]
+            while open_impls and open_impls[-1][1] <= region[0]:
+                open_impls.pop()
+            open_impls.append(region)
+            impl_cursor += 1
+        while open_impls and open_impls[-1][1] <= match.start():
+            open_impls.pop()
+        impl_type = open_impls[-1][2] if open_impls else None
         body_masked = masked[brace + 1:end]
         active_function_ends.append(end)
         functions.append(FnDef(
@@ -661,13 +692,14 @@ def parse_rust_source(text: str, path: str) -> RustFile:
     delimiters = _delimiter_pairs(masked)
     test_ranges = cfg_test_item_ranges(masked, delimiters)
     excluded_ranges = _merge_ranges(test_ranges + _macro_regions(masked, delimiters))
-    impl_regions = _impl_regions(masked, excluded_ranges, delimiters)
+    tables = _scan_tables(masked, delimiters)
+    impl_regions = _impl_regions(masked, excluded_ranges, delimiters, tables)
     module_regions = _inline_module_regions(masked, excluded_ranges, delimiters, path)
     base_module = module_path_for_file(path)
     return RustFile(
         path=path,
-        structs=_parse_structs(masked, path, starts, excluded_ranges, delimiters, module_regions, base_module),
-        functions=_parse_functions(masked, text, path, starts, excluded_ranges, impl_regions, delimiters, module_regions, base_module),
+        structs=_parse_structs(masked, path, starts, excluded_ranges, delimiters, module_regions, base_module, tables),
+        functions=_parse_functions(masked, text, path, starts, excluded_ranges, impl_regions, delimiters, module_regions, base_module, tables),
         reexports=_parse_use_bindings(masked, PUB_USE_RE, path, starts, excluded_ranges, delimiters, module_regions, base_module),
         imports=_parse_use_bindings(masked, USE_RE, path, starts, excluded_ranges, delimiters, module_regions, base_module),
     )
