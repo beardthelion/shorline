@@ -109,6 +109,75 @@ def _mask_strings_and_comments(text: str) -> str:
         index += 1
     return "".join(chars)
 
+CFG_TEST_SCAN_CAP = 4096
+
+
+def _merge_ranges(ranges: list[tuple[int, int]]) -> list[tuple[int, int]]:
+    merged = []
+    for start, end in sorted(ranges):
+        if merged and start <= merged[-1][1] + 1:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def _delimiter_pairs(text: str) -> dict[int, int]:
+    pairs = {}
+    stacks = {"(": [], "[": [], "{": []}
+    closing = {")": "(", "]": "[", "}": "{"}
+    for index, char in enumerate(text):
+        if char in stacks:
+            stacks[char].append(index)
+        elif char in closing and stacks[closing[char]]:
+            pairs[stacks[closing[char]].pop()] = index
+    return pairs
+
+
+def _skip_attribute(masked: str, cursor: int) -> int:
+    while cursor < len(masked) and masked[cursor].isspace():
+        cursor += 1
+    if not re.match(r"#\s*\[", masked[cursor:]):
+        return cursor
+    end = masked.find("]", cursor)
+    return len(masked) if end == -1 else end + 1
+
+
+def cfg_test_item_ranges(masked: str, delimiters: dict[int, int] | None = None) -> list[tuple[int, int]]:
+    if delimiters is None:
+        delimiters = _delimiter_pairs(masked)
+    ranges = []
+    item_start = re.compile(
+        r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const)\s+)*(?:mod|fn|struct|enum|impl|trait|const|static|type|use)\b"
+    )
+    for attribute in CFG_TEST.finditer(masked):
+        cursor = attribute.end()
+        while True:
+            next_cursor = _skip_attribute(masked, cursor)
+            if next_cursor == cursor:
+                break
+            cursor = next_cursor
+        while cursor < len(masked) and masked[cursor].isspace():
+            cursor += 1
+        if not item_start.match(masked, cursor):
+            continue
+        scan = cursor
+        scan_end = min(len(masked), cursor + CFG_TEST_SCAN_CAP)
+        end = None
+        while scan < scan_end:
+            if masked[scan] == ";":
+                end = scan
+                break
+            if masked[scan] == "{":
+                end = delimiters.get(scan)
+                if end is None:
+                    end = len(masked) - 1
+                break
+            scan += 1
+        if end is not None:
+            ranges.append((attribute.start(), end))
+    return _merge_ranges(ranges)
+
 
 def test_line_ranges(text: str) -> list[tuple[int, int]]:
     masked = _mask_strings_and_comments(text)
@@ -117,27 +186,10 @@ def test_line_ranges(text: str) -> list[tuple[int, int]]:
         if char == "\n":
             line_starts.append(index + 1)
 
-    ranges = []
-    for attribute in CFG_TEST.finditer(masked):
-        brace = masked.find("{", attribute.end(), min(len(masked), attribute.end() + 500))
-        if brace == -1:
-            continue
-        depth = 0
-        end = None
-        for index in range(brace, len(masked)):
-            if masked[index] == "{":
-                depth += 1
-            elif masked[index] == "}":
-                depth -= 1
-                if depth == 0:
-                    end = index
-                    break
-        if end is None:
-            end = len(masked) - 1
-        start_line = bisect_right(line_starts, brace)
-        end_line = bisect_right(line_starts, end)
-        ranges.append((start_line, end_line))
-    return ranges
+    return [
+        (bisect_right(line_starts, start), bisect_right(line_starts, end))
+        for start, end in cfg_test_item_ranges(masked)
+    ]
 
 
 @lru_cache(maxsize=512)

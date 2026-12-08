@@ -3,13 +3,15 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from pathlib import PurePosixPath
-from typing import Iterable, Sequence
+from typing import Callable, Iterable, Sequence
 
+from shorline.classifier import DEFAULT_EXPOSURE, DEFAULT_SEVERITY
 from shorline.ids import stable_finding_id
 from shorline.models import Evidence, Finding, Location
-from shorline.rust_ast import CallSite, FnDef, RustFile, StructDef, _mask_rust, _split_top_level
+from shorline.rust_ast import CONTROL_WORDS, CallSite, FnDef, RustFile, StructDef, _mask_rust, _mask_rust_without_macros, _split_top_level, module_path_for_file
 
 MAX_WRAPPER_DEPTH = 3
+MAX_PROPAGATION_STATES = 100_000
 PROPAGATED_CLASSES = {"Q2", "Q6", "Q7"}
 SIGNATURE_CLASSES = {"Q6", "Q7"}
 FRESHNESS_RE = re.compile(r"(?i)(?:expiry|expires|exp|max_age|window|nonce)")
@@ -26,6 +28,13 @@ SIGN_INPUT_USE_RE = re.compile(
     re.DOTALL,
 )
 ASSIGNMENT_RE = re.compile(r"\blet\s+(?:mut\s+)?(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=")
+FRESHNESS_ASSIGNMENT_RE = re.compile(r"(?:\blet\s+(?:mut\s+)?)?\b(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=(?!=)")
+
+
+class RustCrossfileError(RuntimeError):
+    pass
+
+
 STRING_OR_BYTES_PREFIX_RE = re.compile(
     r"b\s*\"(?P<bytes>(?:\\.|[^\"\\])*)\"|\"(?P<string>(?:\\.|[^\"\\])*)\"\s*\.\s*as_bytes\s*\("
 )
@@ -94,16 +103,12 @@ def _join_path(prefix: str, name: str) -> str:
 
 
 def _module_path(path: str) -> str:
-    parts = list(PurePosixPath(path).with_suffix("").parts)
-    if "src" in parts:
-        src_index = len(parts) - 1 - parts[::-1].index("src")
-        parts = parts[src_index + 1:]
-    if parts and parts[-1] in {"lib", "main", "mod"}:
-        parts = parts[:-1]
-    return "::".join(parts)
+    return module_path_for_file(path)
 
 
-def _crate_name(path: str) -> str:
+def _crate_name(path: str, manifest_crate: str | None = None) -> str:
+    if manifest_crate:
+        return manifest_crate
     parts = list(PurePosixPath(path).parts)
     if "src" not in parts:
         return ""
@@ -147,47 +152,55 @@ class RustSymbolIndex:
     def __init__(self, rust_files: Sequence[RustFile]):
         self.files = tuple(sorted(rust_files, key=lambda item: item.path))
         self.module_by_path = {item.path: _module_path(item.path) for item in self.files}
+        self.crate_by_path = {item.path: _crate_name(item.path, item.crate) for item in self.files}
         self._functions: dict[_FunctionKey, FnDef] = {}
         self._crate_name_by_key: dict[_FunctionKey, str] = {}
         self._symbols: dict[_FunctionKey, RustSymbol] = {}
         self._paths: dict[str, list[_FunctionKey]] = {}
         self._aliases: dict[str, list[str]] = {}
-        self._imports_by_file: dict[str, dict[str, list[tuple[str, _FunctionKey | None]]]] = {}
+        self._imports_by_file: dict[str, dict[str, list[tuple[str, _FunctionKey | None, int | None, int | None]]]] = {}
+        self._module_by_key: dict[_FunctionKey, str] = {}
+        self._alias_resolution_cache: dict[str, list[_FunctionKey]] = {}
+        self._module_alias_resolution_cache: dict[str, list[_FunctionKey]] = {}
         self._crate_names = {
             name
-            for name in (_crate_name(item.path) for item in self.files)
+            for name in (_crate_name(item.path, item.crate) for item in self.files)
             if name
         }
 
         for rust_file in self.files:
-            module = self.module_by_path[rust_file.path]
+            file_module = self.module_by_path[rust_file.path]
+            file_crate = _crate_name(rust_file.path, rust_file.crate)
             for function in rust_file.functions:
                 key = _function_key(function)
+                module = function.module or file_module
                 self._functions[key] = function
-                self._crate_name_by_key[key] = _crate_name(rust_file.path)
+                self._crate_name_by_key[key] = file_crate
+                self._module_by_key[key] = module
                 parts = [part for part in (module, function.impl_type, function.name) if part]
                 full_path = "::".join(parts)
                 self._symbols[key] = RustSymbol(full_path=full_path, module_path=module, function=function)
                 self._paths.setdefault(full_path, []).append(key)
             for reexport in rust_file.reexports:
+                module = reexport.module or file_module
                 alias_path = _join_path(module, reexport.alias)
                 self._aliases.setdefault(alias_path, []).append(_reexport_target(reexport.target, module))
-            imports: dict[str, list[tuple[str, _FunctionKey | None]]] = {}
+            imports: dict[str, list[tuple[str, _FunctionKey | None, int | None, int | None]]] = {}
             for use_import in rust_file.imports:
                 containing = []
                 for function in rust_file.functions:
                     if function.line <= use_import.line <= function.end_line:
                         containing.append((function.end_line - function.line, -function.line, _function_key(function)))
                 owner = sorted(containing)[0][2] if containing else None
-                target = _reexport_target(use_import.target, module)
-                imports.setdefault(use_import.alias, []).append((target, owner))
+                target = _reexport_target(use_import.target, use_import.module or file_module)
+                imports.setdefault(use_import.alias, []).append((target, owner, use_import.scope_start_line, use_import.scope_end_line))
             self._imports_by_file[rust_file.path] = imports
 
         self._alias_keys: dict[str, list[_FunctionKey]] = {}
         for alias in sorted(self._aliases):
             keys = []
             for target in self._aliases[alias]:
-                keys.extend(self._resolve_aliased_target(target, frozenset()))
+                keys.extend(self._resolve_aliased_target(target))
             self._alias_keys[alias] = list(dict.fromkeys(keys))
         symbols = sorted(self._symbols.values(), key=lambda item: (item.full_path, item.function.path, item.function.line))
         self.symbols = tuple(symbols)
@@ -219,62 +232,111 @@ class RustSymbolIndex:
             return parts[0], "::".join(parts[1:])
         return "", path
 
-    def _resolve_aliased_target(self, target: str, seen: frozenset[str]) -> list[_FunctionKey]:
-        crate_prefix, target = self._split_local_crate_prefix(_clean_rust_path(target))
-        if target in seen:
-            return []
-        direct = self._paths.get(target, []) or self._suffix_keys(target)
-        if crate_prefix:
-            direct = [key for key in direct if self._crate_name_by_key[key] == crate_prefix]
-        if direct:
-            return list(direct)
+    def _resolve_aliased_target(self, target: str) -> list[_FunctionKey]:
+        cache_key = _clean_rust_path(target)
+        if cache_key in self._alias_resolution_cache:
+            return list(self._alias_resolution_cache[cache_key])
         resolved = []
-        for alias_target in self._aliases.get(target, []):
-            resolved.extend(self._resolve_aliased_target(alias_target, seen | {target}))
-        return list(dict.fromkeys(resolved))
-
-    def _resolve_module_alias_path(self, path: str, seen: frozenset[str]) -> list[_FunctionKey]:
-        if path in seen:
-            return []
-        matches = []
-        for alias in sorted(self._aliases, key=lambda item: (-item.count("::"), item)):
-            if path != alias and not path.startswith(f"{alias}::"):
+        queue = [(cache_key, 0)]
+        processed = set()
+        while queue:
+            current, depth = queue.pop(0)
+            crate_prefix, current = self._split_local_crate_prefix(_clean_rust_path(current))
+            state = (crate_prefix, current)
+            if state in processed or depth > len(self._aliases) + 1:
                 continue
-            suffix = path[len(alias):]
-            for target in self._aliases[alias]:
-                replaced = f"{target}{suffix}"
-                direct = self._paths.get(replaced, []) or self._suffix_keys(replaced)
-                if direct:
-                    matches.extend(direct)
-                else:
-                    matches.extend(self._resolve_module_alias_path(replaced, seen | {path}))
-        return list(dict.fromkeys(matches))
+            processed.add(state)
+            direct = self._paths.get(current, []) or self._suffix_keys(current)
+            if crate_prefix:
+                direct = [key for key in direct if self._crate_name_by_key[key] == crate_prefix]
+            resolved.extend(direct)
+            if depth <= len(self._aliases):
+                for alias_target in self._aliases.get(current, []):
+                    queue.append((alias_target, depth + 1))
+        result = list(dict.fromkeys(resolved))
+        self._alias_resolution_cache[cache_key] = result
+        return list(result)
 
-    def _import_targets(self, function: FnDef, alias: str) -> list[str]:
+    def _resolve_module_alias_path(self, path: str) -> list[_FunctionKey]:
+        if path in self._module_alias_resolution_cache:
+            return list(self._module_alias_resolution_cache[path])
+        matches = []
+        queue = [(path, 0)]
+        processed = set()
+        steps = 0
+        while queue and steps < 1024:
+            current, depth = queue.pop(0)
+            steps += 1
+            if current in processed or depth > len(self._aliases) + 1:
+                continue
+            processed.add(current)
+            for alias in sorted(self._aliases, key=lambda item: (-item.count("::"), item)):
+                if current != alias and not current.startswith(f"{alias}::"):
+                    continue
+                suffix = current[len(alias):]
+                for target in self._aliases[alias]:
+                    replaced = f"{target}{suffix}"
+                    direct = self._paths.get(replaced, []) or self._suffix_keys(replaced)
+                    if direct:
+                        matches.extend(direct)
+                    elif depth <= len(self._aliases) and replaced != current:
+                        queue.append((replaced, depth + 1))
+        result = list(dict.fromkeys(matches))
+        self._module_alias_resolution_cache[path] = result
+        return list(result)
+
+    def _import_targets(self, function: FnDef, alias: str, call_line: int | None = None) -> list[str]:
         entries = self._imports_by_file.get(function.path, {}).get(alias, [])
         caller_key = _function_key(function)
-        scoped = [target for target, owner in entries if owner == caller_key]
+
+        def visible(scope_start: int | None, scope_end: int | None) -> bool:
+            return (
+                scope_start is None
+                or scope_end is None
+                or call_line is None
+                or scope_start <= call_line <= scope_end
+            )
+
+        scoped = [
+            target
+            for target, owner, scope_start, scope_end in entries
+            if owner == caller_key and visible(scope_start, scope_end)
+        ]
         if scoped:
             return list(dict.fromkeys(scoped))
-        module_scoped = [target for target, owner in entries if owner is None]
+        module_scoped = [
+            target
+            for target, owner, scope_start, scope_end in entries
+            if owner is None and visible(scope_start, scope_end)
+        ]
         return list(dict.fromkeys(module_scoped))
 
-    def _rewrite_import_path(self, path: str, function: FnDef) -> str | None:
+    def _has_function_scoped_import(self, function: FnDef, alias: str) -> bool:
+        caller_key = _function_key(function)
+        return any(
+            owner == caller_key
+            for _target, owner, _scope_start, _scope_end in self._imports_by_file.get(function.path, {}).get(alias, [])
+        )
+
+    def _rewrite_import_path(self, path: str, function: FnDef, call_line: int | None = None) -> str | None:
         root, separator, rest = path.partition("::")
         if not separator:
             return None
-        targets = self._import_targets(function, root)
+        targets = self._import_targets(function, root, call_line)
         if len(targets) != 1:
             return None
         return f"{targets[0]}::{rest}"
 
-    def _resolve_path(self, path: str, caller_module: str, function: FnDef) -> list[_FunctionKey]:
+    def _resolve_path(self, path: str, caller_module: str, function: FnDef, call_line: int | None = None) -> list[_FunctionKey]:
         path = path.strip().removeprefix("::")
-        rewritten = self._rewrite_import_path(path, function)
-        return self._resolve_expanded_path(rewritten or path, caller_module)
+        rewritten = self._rewrite_import_path(path, function, call_line)
+        return self._resolve_expanded_path(rewritten or path, caller_module, _function_key(function))
 
-    def _resolve_expanded_path(self, path: str, caller_module: str) -> list[_FunctionKey]:
-        crate_prefix, path = self._split_local_crate_prefix(path.strip().removeprefix("::"))
+    def _resolve_expanded_path(self, path: str, caller_module: str, caller_key: _FunctionKey) -> list[_FunctionKey]:
+        original_path = path.strip().removeprefix("::")
+        crate_prefix, path = self._split_local_crate_prefix(original_path)
+        caller_crate = self._crate_name_by_key.get(caller_key, "")
+        restrict_crate = crate_prefix or caller_crate
         candidates = []
         if path.startswith("crate::"):
             candidates.append(path.removeprefix("crate::"))
@@ -294,10 +356,10 @@ class RustSymbolIndex:
         if not keys and "::" in path:
             keys.extend(self._suffix_keys(path.removeprefix("crate::")))
         if not keys:
-            keys.extend(self._resolve_module_alias_path(path.removeprefix("crate::"), frozenset()))
+            keys.extend(self._resolve_module_alias_path(path.removeprefix("crate::")))
         keys = list(dict.fromkeys(keys))
-        if crate_prefix:
-            keys = [key for key in keys if self._crate_name_by_key[key] == crate_prefix]
+        if restrict_crate:
+            keys = [key for key in keys if self._crate_name_by_key[key] == restrict_crate]
         return keys if len(keys) == 1 else []
 
     def _receiver_type(self, function: FnDef, receiver: str) -> str:
@@ -319,7 +381,7 @@ class RustSymbolIndex:
 
     def _resolve_method(self, caller: _FunctionKey, call: CallSite) -> list[_FunctionKey]:
         function = self._functions[caller]
-        module = self.module_by_path[function.path]
+        module = self._module_by_key[caller]
         if call.receiver == "self":
             if not function.impl_type:
                 return []
@@ -332,21 +394,21 @@ class RustSymbolIndex:
                 if not function.impl_type:
                     return []
                 type_path = _join_path(module, function.impl_type)
-        return self._resolve_path(f"{type_path}::{call.name}", module, function)
+        return self._resolve_path(f"{type_path}::{call.name}", module, function, call.line)
 
     def resolve_call(self, caller: _FunctionKey, call: CallSite) -> list[_FunctionKey]:
         function = self._functions[caller]
-        module = self.module_by_path[function.path]
+        module = self._module_by_key[caller]
         if call.receiver:
             return self._resolve_method(caller, call)
         if "::" in (call.call_path or ""):
-            return self._resolve_path(call.call_path or call.name, module, function)
+            return self._resolve_path(call.call_path or call.name, module, function, call.line)
 
-        import_targets = self._import_targets(function, call.name)
+        import_targets = self._import_targets(function, call.name, call.line)
         if import_targets:
             if len(import_targets) != 1:
                 return []
-            imported = self._resolve_aliased_target(import_targets[0], frozenset())
+            imported = self._resolve_aliased_target(import_targets[0])
             return imported if len(imported) == 1 else []
 
         same_module = self._exact_keys(_join_path(module, call.name))
@@ -358,6 +420,8 @@ class RustSymbolIndex:
         root_alias = self._alias_keys.get(call.name, [])
         if len(root_alias) == 1:
             return root_alias
+        if self._has_function_scoped_import(function, call.name):
+            return []
         matches = []
         for full_path, keys in sorted(self._paths.items()):
             if full_path == call.name or full_path.endswith(f"::{call.name}"):
@@ -370,11 +434,200 @@ def build_symbol_index(rust_files: Sequence[RustFile]) -> RustSymbolIndex:
     return RustSymbolIndex(rust_files)
 
 
-def has_bounded_freshness(function: FnDef, before_offset: int | None = None) -> bool:
+def _rejecting_if_conditions(masked: str) -> list[str]:
+    conditions = []
+    for match in re.finditer(r"\bif\b", masked):
+        cursor = match.end()
+        round_depth = 0
+        condition_end = None
+        while cursor < len(masked):
+            char = masked[cursor]
+            if char == "(":
+                round_depth += 1
+            elif char == ")":
+                round_depth = max(0, round_depth - 1)
+            elif char == ";" and round_depth == 0:
+                break
+            elif char == "{" and round_depth == 0:
+                condition_end = cursor
+                break
+            cursor += 1
+        if condition_end is None:
+            continue
+        depth = 1
+        end = condition_end + 1
+        while end < len(masked) and depth:
+            if masked[end] == "{":
+                depth += 1
+            elif masked[end] == "}":
+                depth -= 1
+            end += 1
+        body = masked[condition_end + 1:end - 1]
+        if re.search(r"\breturn\s+false\b|\breturn\s+Err\s*\(|\bpanic!\s*\(", body):
+            conditions.append(masked[match.end():condition_end])
+    return conditions
+
+
+def _call_argument_text(function: FnDef, call: CallSite | None) -> str:
+    if call is None:
+        return ""
+    masked = _mask_rust(function.body_text)
+    cursor = call.offset
+    while cursor < len(masked) and cursor - call.offset < 256 and masked[cursor] != "(":
+        if masked[cursor] in ";{}":
+            return ""
+        cursor += 1
+    if cursor >= len(masked) or masked[cursor] != "(":
+        return ""
+    depth = 1
+    end = cursor + 1
+    while end < len(masked) and depth:
+        if masked[end] == "(":
+            depth += 1
+        elif masked[end] == ")":
+            depth -= 1
+        end += 1
+    if depth:
+        return ""
+    return function.body_text[cursor + 1:end - 1]
+
+
+def _root_identifier(expression: str) -> str | None:
+    cursor = expression.strip()
+    while cursor.startswith(("&", "*", "(")):
+        cursor = cursor[1:].strip()
+    match = re.match(r"(?:r#)?([A-Za-z_][A-Za-z0-9_]*)", cursor)
+    return match.group(1) if match else None
+
+
+def _root_closure(variable: str, assignments: dict[str, str]) -> set[str]:
+    roots = set()
+    current = variable
+    while current and current not in roots:
+        roots.add(current)
+        expression = assignments.get(current)
+        if expression is None:
+            break
+        current = _root_identifier(expression)
+    return roots
+
+
+def _artifact_roots(masked: str, argument_text: str, call: CallSite | None) -> set[str]:
+    arguments = _split_top_level(argument_text)
+    seeds = set()
+    if call is not None and call.receiver:
+        root = _root_identifier(call.receiver)
+        if root:
+            seeds.add(root)
+    if arguments:
+        root = _root_identifier(arguments[0])
+        if root:
+            seeds.add(root)
+    grouped = _assignments_by_variable(masked)
+    assignments = {variable: expressions[-1] for variable, expressions in grouped.items()}
+    connected = set()
+    for seed in seeds:
+        connected.update(_root_closure(seed, assignments))
+    return connected
+
+
+def _freshness_identifiers(expression: str) -> list[str]:
+    return sorted({
+        identifier
+        for identifier in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expression)
+        if FRESHNESS_RE.search(identifier)
+    })
+
+
+def _enforces_maximum_age(expression: str) -> bool:
+    for identifier in _freshness_identifiers(expression):
+        for match in re.finditer(rf"\b{re.escape(identifier)}\b", expression):
+            after = expression[match.end():]
+            right_of_expired_comparison = re.search(
+                rf">=?\s*\(?\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*{re.escape(identifier)}\b",
+                expression,
+            )
+            if right_of_expired_comparison or re.match(r"\s*\)?\s*<=?", after):
+                return True
+    return False
+
+
+def _has_artifact_freshness_access(expression: str, artifact_roots: set[str], assignments: dict[str, str]) -> bool:
+    if not artifact_roots:
+        return False
+    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", expression):
+        if FRESHNESS_RE.search(match.group(2)) and _root_closure(match.group(1), assignments) & artifact_roots:
+            return True
+    return False
+
+
+def _assignment_expressions(masked: str) -> list[tuple[str, str]]:
+    assignments = []
+    for assignment in FRESHNESS_ASSIGNMENT_RE.finditer(masked):
+        end = masked.find(";", assignment.end())
+        if end == -1:
+            continue
+        assignments.append((assignment.group("var"), masked[assignment.end():end]))
+    return assignments
+
+
+def _assignments_by_variable(masked: str) -> dict[str, list[str]]:
+    grouped: dict[str, list[str]] = {}
+    for variable, expression in _assignment_expressions(masked):
+        grouped.setdefault(variable, []).append(expression)
+    return grouped
+
+
+def _freshness_depends_on_artifact(variable: str, expression: str, artifact_roots: set[str], assignments_by_variable: dict[str, list[str]]) -> bool:
+    if not artifact_roots:
+        return False
+    assignments = {name: expressions[-1] for name, expressions in assignments_by_variable.items()}
+    if _has_artifact_freshness_access(expression, artifact_roots, assignments):
+        return True
+    pending = [variable]
+    seen = set()
+    while pending:
+        current = pending.pop()
+        if current in seen:
+            continue
+        seen.add(current)
+        expressions = assignments_by_variable.get(current, [])
+        if expressions:
+            expression = expressions[-1]
+            if _has_artifact_freshness_access(expression, artifact_roots, assignments):
+                return True
+            for identifier in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expression):
+                if identifier not in seen:
+                    pending.append(identifier)
+    return False
+
+
+def has_bounded_freshness(function: FnDef, before_offset: int | None = None, call: CallSite | None = None) -> bool:
     body = function.body_text if before_offset is None else function.body_text[:before_offset]
-    compact = re.sub(r"\s+", " ", body)
-    for segment in re.split(r"[;{}]", compact):
-        if ("<" in segment or ">" in segment) and FRESHNESS_RE.search(segment):
+    masked = _mask_rust_without_macros(body)
+    argument_text = _call_argument_text(function, call)
+    artifact_roots = _artifact_roots(masked, argument_text, call)
+    assignments_by_variable = _assignments_by_variable(masked)
+    freshness_expressions = {}
+    for variable, expressions in assignments_by_variable.items():
+        expression = expressions[-1]
+        if ("<" in expression or ">" in expression) and FRESHNESS_RE.search(expression):
+            freshness_expressions[variable] = expression
+    candidates = []
+    for condition in _rejecting_if_conditions(masked):
+        if ("<" in condition or ">" in condition) and FRESHNESS_RE.search(condition):
+            candidates.append(condition)
+        for variable in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", condition):
+            expression = freshness_expressions.get(variable)
+            if expression is not None:
+                candidates.append(expression)
+    for expression in candidates:
+        if not _enforces_maximum_age(expression):
+            continue
+        if any(
+            _freshness_depends_on_artifact(variable, expression, artifact_roots, assignments_by_variable)
+            for variable in _freshness_identifiers(expression)
+        ):
             return True
     return False
 
@@ -463,25 +716,40 @@ def _edges(index: RustSymbolIndex) -> dict[_FunctionKey, list[_Edge]]:
 def _propagation_events(index: RustSymbolIndex, seeds: list[tuple[_FunctionKey, CryptoObservation]]) -> list[_PropagationEvent]:
     reverse = _edges(index)
     events = []
-
-    def walk(current: _FunctionKey, observation: CryptoObservation, depth: int, visited: frozenset[_FunctionKey]) -> None:
-        if depth >= MAX_WRAPPER_DEPTH:
-            return
-        for edge in reverse.get(current, []):
-            if edge.caller in visited:
-                continue
-            if index.function(edge.caller).path != index.function(current).path:
-                events.append(_PropagationEvent(
-                    caller=edge.caller,
-                    wrapper=current,
-                    call=edge.call,
-                    observation=observation,
-                    depth=depth + 1,
-                ))
-            walk(edge.caller, observation, depth + 1, visited | {edge.caller})
+    event_keys = set()
+    states = 0
 
     for key, observation in seeds:
-        walk(key, observation, 0, frozenset({key}))
+        stack = [(key, 0, frozenset({key}))]
+        expanded = set()
+        while stack:
+            current, depth, visited = stack.pop()
+            if depth >= MAX_WRAPPER_DEPTH:
+                continue
+            for edge in reverse.get(current, []):
+                if edge.caller in visited:
+                    continue
+                next_depth = depth + 1
+                state = (observation, current, edge.caller, edge.call.line, next_depth)
+                if state in expanded:
+                    continue
+                expanded.add(state)
+                states += 1
+                if states > MAX_PROPAGATION_STATES:
+                    raise RustCrossfileError(f"cross-file Rust wrapper propagation exceeded {MAX_PROPAGATION_STATES} states")
+                if index.function(edge.caller).path != index.function(current).path:
+                    event_key = (observation, edge.caller, current, edge.call.line, next_depth)
+                    if event_key not in event_keys:
+                        event_keys.add(event_key)
+                        events.append(_PropagationEvent(
+                            caller=edge.caller,
+                            wrapper=current,
+                            call=edge.call,
+                            observation=observation,
+                            depth=next_depth,
+                        ))
+                stack.append((edge.caller, next_depth, visited | {edge.caller}))
+
     return sorted(events, key=lambda event: (
         event.call.path,
         event.call.line,
@@ -494,14 +762,14 @@ def _propagation_events(index: RustSymbolIndex, seeds: list[tuple[_FunctionKey, 
 
 def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None) -> tuple[str, str, str]:
     if observation.class_name == "Q2":
-        return "Q2", "medium", observation.severity or "high"
+        return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"]
     if observation.class_name == "Q7":
-        return "Q7", "medium", "low"
+        return "Q7", "medium", DEFAULT_SEVERITY["Q7"]
     if observation.class_name == "Q6":
-        if has_bounded_freshness(caller, call.offset if call is not None else None):
-            return "Q7", "medium", "low"
-        return "Q6", "medium", "medium"
-    return observation.class_name, "medium", observation.severity or "low"
+        if has_bounded_freshness(caller, call.offset if call is not None else None, call):
+            return "Q7", "medium", DEFAULT_SEVERITY["Q7"]
+        return "Q6", "medium", DEFAULT_SEVERITY["Q6"]
+    return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low")
 
 
 def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Finding:
@@ -537,7 +805,7 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
         rule_id=rule_id,
         class_name=class_name,
         agility=list(observation.agility),
-        exposure=observation.exposure or ("hndl" if class_name == "Q2" else "forgery-later"),
+        exposure=observation.exposure or DEFAULT_EXPOSURE.get(class_name, "undetermined"),
         severity=severity,
         confidence=confidence,
         algorithm=observation.algorithm,
@@ -616,8 +884,47 @@ def _is_sign_or_verify_function(function: FnDef) -> bool:
     return re.search(r"(?:\.\s*|::)(?:sign|verify)(?:_[A-Za-z0-9_]+)?(?![A-Za-z0-9_])\s*\(", _masked_body(function), re.IGNORECASE) is not None
 
 
-def _reads_algorithm_tag(function: FnDef) -> bool:
-    return re.search(r"\.\s*(?:alg|algorithm|key_type|sig_type)\b", _masked_body(function)) is not None
+def _reads_algorithm_tag(
+    function: FnDef,
+    struct: StructDef,
+    index: RustSymbolIndex | None = None,
+    seen: frozenset[_FunctionKey] = frozenset(),
+) -> bool:
+    masked = _masked_body(function)
+    bindings = {
+        name
+        for name, type_text in function.params
+        if re.search(rf"\b{re.escape(struct.name)}\b", type_text)
+    }
+    for match in re.finditer(
+        rf"\blet\s+(?:mut\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*[^=;]*\b{re.escape(struct.name)}\b",
+        masked,
+    ):
+        bindings.add(match.group("name"))
+    tag_re = "(?:" + "|".join(re.escape(field) for field in sorted(ALGORITHM_TAG_FIELDS)) + ")"
+    if any(re.search(rf"\b{re.escape(binding)}\s*\.\s*{tag_re}\b", masked) for binding in bindings):
+        return True
+    for binding in bindings:
+        destructured = re.search(
+            rf"\blet\s+{re.escape(struct.name)}\s*\{{(?P<fields>[^}}]*)\}}\s*=\s*{re.escape(binding)}\b",
+            masked,
+        )
+        if destructured and re.search(tag_re, destructured.group("fields")):
+            return True
+    if index is None or len(seen) >= 2:
+        return False
+    caller_key = _function_key(function)
+    if caller_key in seen:
+        return False
+    next_seen = seen | {caller_key}
+    for call in function.calls:
+        for target in index.resolve_call(caller_key, call):
+            target_function = index.function(target)
+            if index.crate_by_path.get(target_function.path) != index.crate_by_path.get(function.path):
+                continue
+            if _reads_algorithm_tag(target_function, struct, index, next_seen):
+                return True
+    return False
 
 
 def _direct_class_line_keys(observations: list[CryptoObservation]) -> set[tuple[str, str, int]]:
@@ -629,6 +936,8 @@ def _a4_struct_uses(index: RustSymbolIndex, struct: StructDef) -> list[_StructUs
     for key in sorted(index._functions):
         function = index.function(key)
         if function.path == struct.path or not _is_sign_or_verify_function(function):
+            continue
+        if index.crate_by_path.get(function.path) != index.crate_by_path.get(struct.path):
             continue
         line = _struct_reference(function, struct)
         if line is not None:
@@ -692,7 +1001,7 @@ def _resolve_a4_findings(index: RustSymbolIndex, observations: list[CryptoObserv
         missing_tag = not tags
         uses = _a4_struct_uses(index, struct)
         if not missing_tag:
-            uses = [use for use in uses if not _reads_algorithm_tag(use.function)]
+            uses = [use for use in uses if not _reads_algorithm_tag(use.function, struct, index)]
         if not uses or ("A4", struct.path, struct.line) in direct_keys:
             continue
         unique_uses = []
@@ -732,8 +1041,76 @@ def _domain_prefix_present(body: str) -> bool:
     return False
 
 
+def _output_expression_spans(body: str) -> list[tuple[int, int]]:
+    masked = _mask_rust(body)
+    spans = []
+    for match in re.finditer(r"\breturn\b", masked):
+        end = masked.find(";", match.end())
+        if end != -1:
+            spans.append((match.end(), end))
+    tail_start = masked.rfind(";") + 1
+    if masked[tail_start:].strip():
+        spans.append((tail_start, len(masked)))
+    return spans
+
+
+def _expression_identifiers(text: str) -> list[str]:
+    ignored = CONTROL_WORDS | {"vec", "Vec", "Some", "None", "Ok", "Err", "self"}
+    return [
+        token
+        for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _mask_rust(text))
+        if token not in ignored
+    ]
+
+
+def _assignment_segments(masked: str, variable: str) -> list[tuple[int, int]]:
+    segments = []
+    assignment_re = re.compile(rf"\blet\s+(?:mut\s+)?{re.escape(variable)}\s*(?::[^=;]+)?=")
+    for match in assignment_re.finditer(masked):
+        end = masked.find(";", match.end())
+        if end != -1:
+            segments.append((match.end(), end))
+    mutation_re = re.compile(rf"\b{re.escape(variable)}\s*\.\s*(?:extend_from_slice|extend|push|append|insert)\s*\(")
+    for match in mutation_re.finditer(masked):
+        depth = 1
+        cursor = match.end()
+        while cursor < len(masked) and depth:
+            if masked[cursor] == "(":
+                depth += 1
+            elif masked[cursor] == ")":
+                depth -= 1
+            cursor += 1
+        if depth == 0:
+            segments.append((match.end(), cursor - 1))
+    return segments
+
+
+def _construction_marker_present(body: str, marker_present: Callable[[str], bool]) -> bool:
+    masked = _mask_rust(body)
+    for start, end in _output_expression_spans(body):
+        expression = body[start:end]
+        if marker_present(expression):
+            return True
+        queue = _expression_identifiers(expression)
+        seen = set()
+        while queue:
+            variable = queue.pop(0)
+            if variable in seen:
+                continue
+            seen.add(variable)
+            for segment_start, segment_end in _assignment_segments(masked, variable):
+                segment_expression = body[segment_start:segment_end]
+                if marker_present(segment_expression):
+                    return True
+                queue.extend(_expression_identifiers(segment_expression))
+    return False
+
+
 def _unversioned_byte_constructor(function: FnDef) -> bool:
-    return not _version_marker_present(function.body_text) and not _domain_prefix_present(function.body_text)
+    return (
+        not _construction_marker_present(function.body_text, _version_marker_present)
+        and not _construction_marker_present(function.body_text, _domain_prefix_present)
+    )
 
 
 def _is_sign_input_use_name(name: str) -> bool:
@@ -790,7 +1167,8 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
         function = index.function(caller)
         masked = _masked_body(function)
         sign_uses = tuple(SIGN_INPUT_USE_RE.finditer(masked))
-        for assignment in ASSIGNMENT_RE.finditer(masked):
+        assignments = tuple(ASSIGNMENT_RE.finditer(masked))
+        for assignment in assignments:
             variable = assignment.group("var")
             if _key_or_signature_variable(variable):
                 continue
@@ -801,6 +1179,14 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
             for use in sign_uses:
                 args = use.group("args")
                 if use.start() <= assignment.end() or not variable_re.search(args):
+                    continue
+                shadowed = any(
+                    other is not assignment
+                    and other.group("var") == variable
+                    and assignment.end() < other.end() < use.start()
+                    for other in assignments
+                )
+                if shadowed:
                     continue
                 variable_in_first_argument = variable_re.search(_first_call_argument(args)) is not None
                 use_line = _body_line(function, use.start())

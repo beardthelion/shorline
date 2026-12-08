@@ -1,7 +1,7 @@
 import pytest
 
 from shorline.models import Evidence, Finding, Location
-from shorline.rust_ast import parse_rust_source
+from shorline.rust_ast import parse_rust_source, scan_rust_tree
 from shorline.rust_crossfile import CryptoObservation, build_symbol_index, run_rust_crossfile
 
 
@@ -86,11 +86,11 @@ def test_signature_wrapper_with_freshness_check_emits_q7_not_q6():
         "src/identity.rs",
     )
     gossip = parse_rust_source(
-        "pub fn check_message(msg: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n"
-        "    if now > expires_at {\n"
+        "pub fn check_message(envelope: &Envelope, sig: &[u8], now: u64) -> bool {\n"
+        "    if now > envelope.expires_at {\n"
         "        return false;\n"
         "    }\n"
-        "    identity::verify(msg, sig)\n"
+        "    identity::verify(envelope.payload, sig)\n"
         "}\n",
         "src/gossip.rs",
     )
@@ -152,6 +152,37 @@ def test_q7_wrapper_remains_q7_without_caller_side_freshness_check():
     assert findings[0].severity == "low"
 
 
+def test_gated_freshness_without_artifact_binding_remains_q6():
+    identity = parse_rust_source(
+        "pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n"
+        "    verifying_key.verify(bytes, sig).is_ok()\n"
+        "}\n",
+        "src/identity.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n"
+        "    if now > expires_at {\n"
+        "        return false;\n"
+        "    }\n"
+        "    identity::verify(msg, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
 def test_signature_wrapper_freshness_check_after_verify_remains_q6():
     identity = parse_rust_source(
         "pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n"
@@ -160,9 +191,9 @@ def test_signature_wrapper_freshness_check_after_verify_remains_q6():
         "src/identity.rs",
     )
     gossip = parse_rust_source(
-        "pub fn check_message(msg: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n"
-        "    let valid = identity::verify(msg, sig);\n"
-        "    if now > expires_at {\n"
+        "pub fn check_message(envelope: &Envelope, sig: &[u8], now: u64) -> bool {\n"
+        "    let valid = identity::verify(envelope.payload, sig);\n"
+        "    if now > envelope.expires_at {\n"
         "        return false;\n"
         "    }\n"
         "    valid\n"
@@ -948,3 +979,762 @@ def test_rust_ast_errors_become_operational_errors(tmp_path, monkeypatch):
 
     with pytest.raises(OperationalError, match="rust traversal failed"):
         scanner_module.scan_target(tmp_path)
+
+
+def test_self_expanding_reexport_alias_does_not_recurse():
+    lib = parse_rust_source(
+        'pub use a::a as a;\n'
+        'pub fn target() {}\n',
+        'src/lib.rs',
+    )
+
+    index = build_symbol_index([lib])
+
+    assert index.symbols
+
+
+def test_block_scoped_import_does_not_resolve_after_block_end():
+    encrypt = parse_rust_source(
+        'pub fn seal() {}\n',
+        'src/encrypt.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn caller() {\n'
+        '    {\n'
+        '        use crate::encrypt::seal;\n'
+        '        seal();\n'
+        '    }\n'
+        '    seal();\n'
+        '}\n',
+        'src/lib.rs',
+    )
+    index = build_symbol_index([encrypt, caller])
+    caller_fn = caller.functions[0]
+    key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
+
+    resolved = [(call.line, index.resolve_call(key, call)) for call in caller_fn.calls if call.name == "seal"]
+
+    assert [line for line, targets in resolved if targets] == [4]
+    assert any(line == 6 and not targets for line, targets in resolved)
+
+
+def test_inline_module_path_resolves_cross_file_call():
+    lib = parse_rust_source(
+        'pub mod crypto {\n'
+        '    pub fn seal() {}\n'
+        '}\n',
+        'src/lib.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn caller() {\n'
+        '    crate::crypto::seal();\n'
+        '}\n',
+        'src/caller.rs',
+    )
+    index = build_symbol_index([lib, caller])
+    caller_fn = caller.functions[0]
+    key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
+
+    targets = index.resolve_call(key, caller_fn.calls[0])
+
+    assert [index.symbol(item).full_path for item in targets] == ["crypto::seal"]
+
+
+def test_comment_freshness_text_does_not_downgrade_q6():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8]) -> bool {\n'
+        '    // if now > envelope.expires_at { return false; }\n'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_unrelated_algorithm_tag_read_does_not_suppress_a4():
+    model = parse_rust_source(
+        '#[derive(Serialize)]\n'
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '    pub alg: String,\n'
+        '}\n',
+        'src/model.rs',
+    )
+    verifier = parse_rust_source(
+        'pub struct Other {\n'
+        '    pub alg: String,\n'
+        '}\n'
+        'pub fn verify_receipt(msg: &SignedReceipt, other: &Other) -> bool {\n'
+        '    let _ = other.alg;\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n',
+        'src/verify.rs',
+    )
+
+    findings = run_rust_crossfile([model, verifier], [])
+
+    assert any(item.class_name == "A4" for item in findings)
+
+
+def test_owned_algorithm_tag_read_suppresses_a4():
+    model = parse_rust_source(
+        '#[derive(Serialize)]\n'
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '    pub alg: String,\n'
+        '}\n',
+        'src/model.rs',
+    )
+    verifier = parse_rust_source(
+        'pub fn verify_receipt(msg: &SignedReceipt) -> bool {\n'
+        '    let _ = msg.alg;\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n',
+        'src/verify.rs',
+    )
+
+    findings = run_rust_crossfile([model, verifier], [])
+
+    assert not any(item.class_name == "A4" for item in findings)
+
+
+def test_long_alias_chain_terminates_without_recursion():
+    depth = 1100
+    lines = [f"pub use chain::m{index} as m{index + 1};" for index in range(depth)]
+    lines.append("pub mod chain {")
+    lines.append(f"    pub use crate::m{depth} as m0;")
+    lines.append("}")
+    lines.append("pub fn target() {}")
+    lib = parse_rust_source("\n".join(lines) + "\n", "src/lib.rs")
+
+    index = build_symbol_index([lib])
+
+    assert index.symbols
+
+
+def test_a8_unused_version_token_does_not_suppress_finding():
+    constructor = parse_rust_source(
+        'pub fn make_bytes(payload: &[u8]) -> Vec<u8> {\n'
+        '    let format_version = 1u8;\n'
+        '    payload.to_vec()\n'
+        '}\n',
+        'src/format.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn sign_payload(payload: &[u8]) {\n'
+        '    let input = format::make_bytes(payload);\n'
+        '    signer.sign(&input);\n'
+        '}\n',
+        'src/sign.rs',
+    )
+
+    findings = run_rust_crossfile([constructor, caller], [])
+
+    assert any(item.class_name == "A8" and item.primary_path() == "src/format.rs" for item in findings)
+
+
+def test_a8_assignment_shadowing_stops_constructor_flow():
+    constructor = parse_rust_source(
+        'pub fn make_bytes(payload: &[u8]) -> Vec<u8> {\n'
+        '    payload.to_vec()\n'
+        '}\n',
+        'src/format.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn sign_payload(payload: &[u8]) {\n'
+        '    let input = format::make_bytes(payload);\n'
+        '    let input = payload.to_vec();\n'
+        '    signer.sign(&input);\n'
+        '}\n',
+        'src/sign.rs',
+    )
+
+    unshadowed = parse_rust_source(
+        'pub fn sign_payload(payload: &[u8]) {\n'
+        '    let input = format::make_bytes(payload);\n'
+        '    signer.sign(&input);\n'
+        '}\n',
+        'src/sign.rs',
+    )
+
+    assert any(item.class_name == "A8" for item in run_rust_crossfile([constructor, unshadowed], []))
+    findings = run_rust_crossfile([constructor, caller], [])
+
+    assert not any(item.class_name == "A8" for item in findings)
+
+
+def test_a4_helper_mediated_owned_tag_read_suppresses_finding():
+    model = parse_rust_source(
+        '#[derive(Serialize)]\n'
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '    pub alg: String,\n'
+        '}\n',
+        'src/model.rs',
+    )
+    verifier = parse_rust_source(
+        'fn check_tag(msg: &SignedReceipt) -> bool {\n'
+        '    !msg.alg.is_empty()\n'
+        '}\n'
+        'pub fn verify_receipt(msg: &SignedReceipt) -> bool {\n'
+        '    let _checked = check_tag(msg);\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n',
+        'src/verify.rs',
+    )
+
+    findings = run_rust_crossfile([model, verifier], [])
+
+    assert not any(item.class_name == "A4" for item in findings)
+
+
+def test_manifest_package_name_resolves_workspace_import(tmp_path):
+    first = tmp_path / "crates" / "renamed-one"
+    first.joinpath("src").mkdir(parents=True)
+    first.joinpath("Cargo.toml").write_text(
+        '[package]\nname = "crypto-one"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    first.joinpath("src", "encrypt.rs").write_text(
+        'pub fn seal(payload: &[u8]) {\n'
+        '    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    app = tmp_path / "crates" / "app"
+    app.joinpath("src").mkdir(parents=True)
+    app.joinpath("Cargo.toml").write_text(
+        '[package]\nname = "app"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    app.joinpath("src", "pin.rs").write_text(
+        'use crypto_one::encrypt::seal;\n'
+        'pub fn store_pin(pin: &[u8]) {\n'
+        '    seal(pin);\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    rust_files = scan_rust_tree(tmp_path)
+    direct = direct_finding(
+        "shl.rust.q2.crypto_box_seal",
+        "Q2",
+        "x25519",
+        "crates/renamed-one/src/encrypt.rs",
+        2,
+    )
+
+    findings = run_rust_crossfile(rust_files, [direct])
+
+    assert [(item.primary_path(), item.primary_line()) for item in findings] == [("crates/app/src/pin.rs", 3)]
+
+
+def q2_method_observation(path="src/encrypt.rs"):
+    return direct_finding("shl.rust.q2.crypto_box_seal", "Q2", "x25519", path, 4)
+
+
+def sealer_impl_file():
+    return parse_rust_source(
+        'pub struct Sealer;\n'
+        'impl Sealer {\n'
+        '    pub fn seal(&self, payload: &[u8]) {\n'
+        '        crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '    }\n'
+        '}\n',
+        'src/encrypt.rs',
+    )
+
+
+def test_crossfile_method_receiver_inference_covers_typed_and_constructed_locals():
+    impl_file = sealer_impl_file()
+    typed = parse_rust_source(
+        'pub fn store() {\n'
+        '    let sealer: encrypt::Sealer = make_sealer();\n'
+        '    sealer.seal(pin);\n'
+        '}\n',
+        'src/pin.rs',
+    )
+    constructed = parse_rust_source(
+        'pub fn store() {\n'
+        '    let sealer = encrypt::Sealer::new();\n'
+        '    sealer.seal(pin);\n'
+        '}\n',
+        'src/pin.rs',
+    )
+    defaulted = parse_rust_source(
+        'pub fn store() {\n'
+        '    let sealer = encrypt::Sealer::default();\n'
+        '    sealer.seal(pin);\n'
+        '}\n',
+        'src/pin.rs',
+    )
+
+    typed_findings = run_rust_crossfile([impl_file, typed], [q2_method_observation()])
+    constructed_findings = run_rust_crossfile([impl_file, constructed], [q2_method_observation()])
+    defaulted_findings = run_rust_crossfile([impl_file, defaulted], [q2_method_observation()])
+
+    assert [(item.primary_path(), item.primary_line()) for item in typed_findings] == [("src/pin.rs", 3)]
+    assert [(item.primary_path(), item.primary_line()) for item in constructed_findings] == [("src/pin.rs", 3)]
+    assert [(item.primary_path(), item.primary_line()) for item in defaulted_findings] == [("src/pin.rs", 3)]
+
+
+def test_crossfile_method_receiver_inference_covers_self_in_transitive_chain():
+    primitive = parse_rust_source(
+        'impl Sealer {\n'
+        '    pub fn primitive(&self) {\n'
+        '        crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '    }\n'
+        '    pub fn outer(&self) {\n'
+        '        self.primitive();\n'
+        '    }\n'
+        '}\n',
+        'src/primitive.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn store(sealer: &primitive::Sealer) {\n'
+        '    sealer.outer();\n'
+        '}\n',
+        'src/pin.rs',
+    )
+    direct = direct_finding("shl.rust.q2.crypto_box_seal", "Q2", "x25519", "src/primitive.rs", 3)
+
+    findings = run_rust_crossfile([primitive, caller], [direct])
+
+    assert [(item.primary_path(), item.primary_line()) for item in findings] == [("src/pin.rs", 2)]
+
+
+def test_same_file_wrapper_call_is_not_crossfile_but_outer_crossfile_caller_is():
+    wrapper = parse_rust_source(
+        'pub fn seal(payload: &[u8]) {\n'
+        '    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '}\n'
+        'pub fn local_helper(payload: &[u8]) {\n'
+        '    seal(payload);\n'
+        '}\n',
+        'src/encrypt.rs',
+    )
+    same_file = parse_rust_source(
+        'pub fn seal(payload: &[u8]) {\n'
+        '    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '}\n'
+        'pub fn store(payload: &[u8]) {\n'
+        '    seal(payload);\n'
+        '}\n',
+        'src/same.rs',
+    )
+    outer = parse_rust_source(
+        'pub fn store(payload: &[u8]) {\n'
+        '    encrypt::local_helper(payload);\n'
+        '}\n',
+        'src/pin.rs',
+    )
+    direct = direct_finding("shl.rust.q2.crypto_box_seal", "Q2", "x25519", "src/encrypt.rs", 2)
+    same_direct = direct_finding("shl.rust.q2.crypto_box_seal", "Q2", "x25519", "src/same.rs", 2)
+
+    same_findings = run_rust_crossfile([same_file], [same_direct])
+    outer_findings = run_rust_crossfile([wrapper, outer], [direct])
+
+    assert same_findings == []
+    assert [(item.primary_path(), item.primary_line()) for item in outer_findings] == [("src/pin.rs", 2)]
+
+
+def test_ambiguous_unimported_wrapper_names_fail_closed():
+    first = parse_rust_source(
+        'pub fn seal(payload: &[u8]) {\n'
+        '    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '}\n',
+        'src/one.rs',
+    )
+    second = parse_rust_source(
+        'pub fn seal(payload: &[u8]) {\n'
+        '    other::seal(payload);\n'
+        '}\n',
+        'src/two.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn store(payload: &[u8]) {\n'
+        '    seal(payload);\n'
+        '}\n',
+        'src/pin.rs',
+    )
+    direct = direct_finding("shl.rust.q2.crypto_box_seal", "Q2", "x25519", "src/one.rs", 2)
+
+    findings = run_rust_crossfile([first, second, caller], [direct])
+
+    assert findings == []
+
+
+def test_wrong_direction_artifact_freshness_gate_remains_q6():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8], now: u64) -> bool {\n'
+        '    if now < envelope.expires_at {\n'
+        '        return false;\n'
+        '    }\n'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_destructured_artifact_freshness_gate_emits_q7():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8], now: u64) -> bool {\n'
+        '    let payload = envelope.payload;\n'
+        '    let expiration = envelope.expires_at;\n'
+        '    let expiry = expiration;\n'
+        '    let expired = now > expiry;\n'
+        '    if expired {\n'
+        '        return false;\n'
+        '    }\n'
+        '    identity::verify(payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_freshness_passed_as_separate_verify_input_remains_q6():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(msg: &[u8], sig: &[u8], now: u64, expires_at: u64) -> bool {\n'
+        '    if now > expires_at {\n'
+        '        return false;\n'
+        '    }\n'
+        '    identity::verify(msg, sig, expires_at)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_shadowed_artifact_freshness_binding_remains_q6():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8], now: u64, unrelated_expiry: u64) -> bool {\n'
+        '    let expiry = envelope.expires_at;\n'
+        '    let expiry = unrelated_expiry;\n'
+        '    let expired = now > expiry;\n'
+        '    if expired {\n'
+        '        return false;\n'
+        '    }\n'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    mutated = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8], now: u64, unrelated_expiry: u64) -> bool {\n'
+        '    let mut expiry = envelope.expires_at;\n'
+        '    expiry = unrelated_expiry;\n'
+        '    let expired = now > expiry;\n'
+        '    if expired {\n'
+        '        return false;\n'
+        '    }\n'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+    mutated_findings = run_rust_crossfile([identity, mutated], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+    assert [item.class_name for item in mutated_findings] == ["Q6"]
+
+
+def test_freshness_inside_macro_invocation_remains_q6():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8], now: u64) -> bool {\n'
+        '    enforce! {\n'
+        '        if now > envelope.expires_at { return false; }\n'
+        '    }\n'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_ungated_freshness_comparison_does_not_downgrade_q6():
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn check(envelope: &Envelope, sig: &[u8], now: u64) -> bool {\n'
+        '    let unrelated = now > envelope.expires_at;\n'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n',
+        'src/gossip.rs',
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+    findings = run_rust_crossfile([identity, caller], [direct])
+
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_shared_high_fanout_propagation_emits_each_reverse_edge_once():
+    from shorline.rust_crossfile import _propagation_events, _seed_keys
+
+    fanout = 8
+    files = [parse_rust_source('pub fn primitive() {\n    primitive_call();\n}\n', 'src/l0.rs')]
+    for index in range(fanout):
+        files.append(parse_rust_source(f'pub fn fan1_{index}() {{\n    primitive();\n}}\n', f'src/f1_{index}.rs'))
+    for index in range(fanout):
+        body = ''.join(f'    fan1_{item}();\n' for item in range(fanout))
+        files.append(parse_rust_source(f'pub fn fan2_{index}() {{\n{body}}}\n', f'src/f2_{index}.rs'))
+    for index in range(fanout):
+        body = ''.join(f'    fan2_{item}();\n' for item in range(fanout))
+        files.append(parse_rust_source(f'pub fn fan3_{index}() {{\n{body}}}\n', f'src/f3_{index}.rs'))
+    index = build_symbol_index(files)
+    observation = CryptoObservation(class_name="Q2", algorithm="x25519", path="src/l0.rs", line=2)
+
+    events = _propagation_events(index, _seed_keys(index, [observation]))
+
+    assert len(events) == fanout + fanout * fanout + fanout * fanout
+    assert len({(event.caller, event.wrapper, event.call.line, event.depth) for event in events}) == len(events)
+
+
+def test_self_and_super_paths_resolve_in_module_hierarchy():
+    parent = parse_rust_source(
+        'pub fn seal() {}\n',
+        'src/crypto/mod.rs',
+    )
+    child = parse_rust_source(
+        'pub fn helper() {}\n'
+        'pub fn caller() {\n'
+        '    self::helper();\n'
+        '    super::seal();\n'
+        '}\n',
+        'src/crypto/encrypt.rs',
+    )
+    index = build_symbol_index([parent, child])
+    caller_fn = child.functions[1]
+    key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
+
+    resolved = [(call.call_path, [index.symbol(item).full_path for item in index.resolve_call(key, call)]) for call in caller_fn.calls]
+
+    assert ("self::helper", ["crypto::encrypt::helper"]) in resolved
+    assert ("super::seal", ["crypto::seal"]) in resolved
+
+
+def test_a4_body_reference_and_neutral_verify_path_are_detected():
+    model = parse_rust_source(
+        '#[derive(Serialize)]\n'
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '}\n',
+        'src/model.rs',
+    )
+    verifier = parse_rust_source(
+        'pub fn validate(data: &[u8]) -> bool {\n'
+        '    let msg: SignedReceipt = decode(data);\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n',
+        'src/verify.rs',
+    )
+
+    findings = run_rust_crossfile([model, verifier], [])
+
+    assert any(item.class_name == "A4" for item in findings)
+
+
+def test_a8_key_and_signature_variables_do_not_create_byte_flows():
+    constructor = parse_rust_source(
+        'pub fn make_bytes(payload: &[u8]) -> Vec<u8> {\n'
+        '    payload.to_vec()\n'
+        '}\n',
+        'src/format.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn sign_payload(payload: &[u8]) {\n'
+        '    let key = format::make_bytes(payload);\n'
+        '    signer.sign(&key);\n'
+        '}\n',
+        'src/sign.rs',
+    )
+
+    findings = run_rust_crossfile([constructor, caller], [])
+
+    assert not any(item.class_name == "A8" for item in findings)
+
+
+def test_a4_same_named_struct_in_another_crate_is_not_attributed(tmp_path):
+    model = tmp_path / "crates" / "model-crate"
+    model.joinpath("src").mkdir(parents=True)
+    model.joinpath("Cargo.toml").write_text('[package]\nname = "model-crate"\nversion = "0.1.0"\n', encoding="utf-8")
+    model.joinpath("src", "model.rs").write_text(
+        '#[derive(Serialize)]\n'
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '}\n',
+        encoding="utf-8",
+    )
+    other = tmp_path / "crates" / "other-crate"
+    other.joinpath("src").mkdir(parents=True)
+    other.joinpath("Cargo.toml").write_text('[package]\nname = "other-crate"\nversion = "0.1.0"\n', encoding="utf-8")
+    other.joinpath("src", "verify.rs").write_text(
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '}\n'
+        'pub fn verify_receipt(msg: &SignedReceipt) -> bool {\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n',
+        encoding="utf-8",
+    )
+
+    findings = run_rust_crossfile(scan_rust_tree(tmp_path), [])
+
+    assert not any(item.class_name == "A4" and item.primary_path() == "crates/model-crate/src/model.rs" for item in findings)
+
+
+def test_propagation_state_budget_fails_closed(monkeypatch):
+    import shorline.rust_crossfile as crossfile
+    from shorline.rust_crossfile import RustCrossfileError, _propagation_events, _seed_keys
+
+    monkeypatch.setattr(crossfile, "MAX_PROPAGATION_STATES", 0)
+    primitive = parse_rust_source('pub fn primitive() {\n    primitive_call();\n}\n', 'src/l0.rs')
+    caller = parse_rust_source('pub fn caller() {\n    primitive();\n}\n', 'src/l1.rs')
+    index = build_symbol_index([primitive, caller])
+    observation = CryptoObservation(class_name="Q2", algorithm="x25519", path="src/l0.rs", line=2)
+
+    with pytest.raises(RustCrossfileError, match="propagation exceeded"):
+        _propagation_events(index, _seed_keys(index, [observation]))
+
+
+def test_crate_relative_path_does_not_resolve_into_another_workspace_crate():
+    other = parse_rust_source(
+        'pub fn seal() {}\n',
+        'crates/crypto-one/src/encrypt.rs',
+    )
+    caller_file = parse_rust_source(
+        'pub fn caller() {\n'
+        '    crate::encrypt::seal();\n'
+        '}\n',
+        'crates/app/src/pin.rs',
+    )
+    index = build_symbol_index([other, caller_file])
+    caller_fn = caller_file.functions[0]
+    key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
+
+    assert index.resolve_call(key, caller_fn.calls[0]) == []

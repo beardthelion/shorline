@@ -1,0 +1,23 @@
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_verify_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/identity.rs"
+line = 4
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip.rs"
+line = 3
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+lookalike = "crate::identity::verify"
+
+[[forbid]]
+class = "Q7"
+path = "src/gossip.rs"
+line = 3
+lookalike = "crate::identity::verify"

@@ -3,16 +3,16 @@ from __future__ import annotations
 import os
 import re
 import stat
+import tomllib
 from bisect import bisect_right
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from shorline.test_scope import CFG_TEST, _mask_strings_and_comments, is_test_path
+from shorline.test_scope import cfg_test_item_ranges, _mask_strings_and_comments, _merge_ranges, is_test_path
 
 SIZE_CAP_BYTES = 1024 * 1024
 MAX_NESTING_DEPTH = 256
 MAX_FUNCTION_NESTING_DEPTH = 4
-CFG_TEST_SCAN_CAP = 4096
 IGNORED_DIRECTORIES = {".git", "target", "node_modules", ".venv", "venv", "__pycache__", "vendor"}
 
 
@@ -27,6 +27,7 @@ class StructDef:
     line: int
     fields: list[str]
     derives: list[str]
+    module: str | None = None
 
 
 @dataclass(frozen=True)
@@ -49,6 +50,7 @@ class FnDef:
     params: list[tuple[str, str]]
     body_text: str
     calls: list[CallSite]
+    module: str | None = None
 
 
 @dataclass(frozen=True)
@@ -57,6 +59,9 @@ class UseBinding:
     target: str
     path: str
     line: int
+    scope_start_line: int | None = None
+    scope_end_line: int | None = None
+    module: str | None = None
 
 
 @dataclass(frozen=True)
@@ -66,11 +71,15 @@ class RustFile:
     functions: list[FnDef] = field(default_factory=list)
     reexports: list[UseBinding] = field(default_factory=list)
     imports: list[UseBinding] = field(default_factory=list)
+    crate: str | None = None
 
 
 STRUCT_RE = re.compile(r"\bstruct\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)")
 FN_RE = re.compile(r"\bfn\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)")
 IMPL_RE = re.compile(r"\bimpl\b")
+MOD_RE = re.compile(r"\bmod\s+(?:r#)?([A-Za-z_][A-Za-z0-9_]*)")
+MACRO_RULES_RE = re.compile(r"\bmacro_rules\s*!\s*(?:r#)?[A-Za-z_][A-Za-z0-9_]*")
+MACRO_INVOKE_RE = re.compile(r"(?<![A-Za-z0-9_])(?:[A-Za-z_][A-Za-z0-9_]*\s*::\s*)*[A-Za-z_][A-Za-z0-9_]*\s*!\s*([{[(])")
 PUB_USE_RE = re.compile(r"\bpub(?:\s*\([^)]*\))?\s+use\b")
 USE_RE = re.compile(r"\buse\b")
 DERIVE_RE = re.compile(r"#\s*\[\s*derive\s*\((.*?)\)\s*\]", re.DOTALL)
@@ -104,6 +113,19 @@ def _mask_rust(text: str) -> str:
     for match in LIFETIME_RE.finditer(text):
         chars[match.start()] = LIFETIME_APOSTROPHE
     return _mask_strings_and_comments("".join(chars))
+
+
+def _mask_rust_without_macros(text: str) -> str:
+    masked = _mask_rust(text)
+    regions = _macro_regions(masked, _delimiter_pairs(masked))
+    if not regions:
+        return masked
+    chars = list(masked)
+    for start, end in regions:
+        for index in range(start, min(end + 1, len(chars))):
+            if chars[index] != "\n":
+                chars[index] = " "
+    return "".join(chars)
 
 
 def _line_starts(text: str) -> list[int]:
@@ -149,50 +171,70 @@ def _compact_spaces(text: str) -> str:
 
 
 def _inside_ranges(index: int, ranges: list[tuple[int, int]]) -> bool:
-    return any(start <= index <= end for start, end in ranges)
+    position = bisect_right(ranges, (index, float("inf"))) - 1
+    return position >= 0 and ranges[position][0] <= index <= ranges[position][1]
 
 
-def _skip_attribute(masked: str, cursor: int) -> int:
-    while cursor < len(masked) and masked[cursor].isspace():
-        cursor += 1
-    if not re.match(r"#\s*\[", masked[cursor:]):
-        return cursor
-    end = masked.find("]", cursor)
-    return len(masked) if end == -1 else end + 1
+def module_path_for_file(path: str) -> str:
+    parts = list(Path(path).with_suffix("").parts)
+    if "src" in parts:
+        src_index = len(parts) - 1 - parts[::-1].index("src")
+        parts = parts[src_index + 1:]
+    if parts and parts[-1] in {"lib", "main", "mod"}:
+        parts = parts[:-1]
+    return "::".join(parts)
 
 
-def _cfg_test_ranges(masked: str, delimiters: dict[int, int]) -> list[tuple[int, int]]:
-    ranges = []
-    item_start = re.compile(
-        r"(?:(?:pub(?:\s*\([^)]*\))?|async|unsafe|const)\s+)*(?:mod|fn|struct|enum|impl|trait|const|static|type|use)\b"
-    )
-    for attribute in CFG_TEST.finditer(masked):
-        cursor = attribute.end()
-        while True:
-            next_cursor = _skip_attribute(masked, cursor)
-            if next_cursor == cursor:
-                break
-            cursor = next_cursor
+def _macro_regions(masked: str, delimiters: dict[int, int]) -> list[tuple[int, int]]:
+    regions = []
+    opening_for = {"{": "}", "(": ")", "[": "]"}
+    for match in MACRO_RULES_RE.finditer(masked):
+        cursor = match.end()
         while cursor < len(masked) and masked[cursor].isspace():
             cursor += 1
-        if not item_start.match(masked, cursor):
+        if cursor >= len(masked) or masked[cursor] != "{":
             continue
-        scan = cursor
-        scan_end = min(len(masked), cursor + CFG_TEST_SCAN_CAP)
-        end = None
-        while scan < scan_end:
-            if masked[scan] == ";":
-                end = scan
-                break
-            if masked[scan] == "{":
-                end = _matching_delimiter(masked, scan, "{", "}", delimiters)
-                if end is None:
-                    end = len(masked) - 1
-                break
-            scan += 1
+        end = _matching_delimiter(masked, cursor, "{", "}", delimiters)
         if end is not None:
-            ranges.append((attribute.start(), end))
-    return ranges
+            regions.append((match.start(), end))
+    for match in MACRO_INVOKE_RE.finditer(masked):
+        opening = match.group(1)
+        start = match.end() - 1
+        end = _matching_delimiter(masked, start, opening, opening_for[opening], delimiters)
+        if end is not None:
+            regions.append((start, end))
+    return _merge_ranges(regions)
+
+
+def _inline_module_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[tuple[int, int, str]]:
+    regions = []
+    for match in MOD_RE.finditer(masked):
+        if _inside_ranges(match.start(), test_ranges):
+            continue
+        cursor = match.end()
+        while cursor < len(masked) and masked[cursor].isspace():
+            cursor += 1
+        if cursor >= len(masked) or masked[cursor] != "{":
+            continue
+        end = _matching_delimiter(masked, cursor, "{", "}", delimiters)
+        if end is not None:
+            regions.append((cursor, end, match.group(1)))
+    return sorted(regions, key=lambda item: (item[0], item[1]))
+
+
+def _module_at(regions: list[tuple[int, int, str]], index: int, base_module: str) -> str:
+    containing = [region for region in regions if region[0] < index < region[1]]
+    parts = [base_module] if base_module else []
+    parts.extend(name for _start, _end, name in sorted(containing, key=lambda item: item[0]))
+    return "::".join(parts)
+
+
+def _lexical_scope(masked: str, delimiters: dict[int, int], starts: list[int], index: int) -> tuple[int | None, int | None]:
+    candidates = [(start, end) for start, end in delimiters.items() if masked[start] == "{" and start < index < end]
+    if not candidates:
+        return None, None
+    start, end = min(candidates, key=lambda item: item[1] - item[0])
+    return _line_at(starts, start), _line_at(starts, end)
 
 
 def _derive_list(masked: str, start: int) -> list[str]:
@@ -215,7 +257,7 @@ def _struct_fields(body: str) -> list[str]:
     return fields
 
 
-def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[StructDef]:
+def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: list[tuple[int, int, str]], base_module: str) -> list[StructDef]:
     structs = []
     for match in STRUCT_RE.finditer(masked):
         if _inside_ranges(match.start(), test_ranges):
@@ -235,6 +277,7 @@ def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[
             line=_line_at(starts, match.start()),
             fields=fields,
             derives=_derive_list(masked, match.start()),
+            module=_module_at(module_regions, match.start(), base_module),
         ))
     return structs
 
@@ -374,10 +417,12 @@ def _normalize_path(text: str) -> str:
     return re.sub(r"\s*::\s*", "::", text.strip())
 
 
-def _extract_calls(body: str, path: str, starts: list[int], offset: int) -> list[CallSite]:
+def _extract_calls(body: str, path: str, starts: list[int], offset: int, excluded_ranges: list[tuple[int, int]]) -> list[CallSite]:
     calls = []
     seen = set()
     for match in CALL_RE.finditer(body):
+        if _inside_ranges(offset + match.start(), excluded_ranges):
+            continue
         if match.group("path"):
             call_path = _normalize_path(match.group("path"))
             name = call_path.rsplit("::", 1)[-1]
@@ -401,7 +446,7 @@ def _extract_calls(body: str, path: str, starts: list[int], offset: int) -> list
     return calls
 
 
-def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int]) -> list[FnDef]:
+def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int], module_regions: list[tuple[int, int, str]], base_module: str) -> list[FnDef]:
     functions = []
     active_function_ends = []
     for match in FN_RE.finditer(masked):
@@ -440,7 +485,8 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
             end_line=_line_at(starts, end),
             params=_parse_params(masked[cursor + 1:params_end]),
             body_text=original[brace + 1:end],
-            calls=_extract_calls(body_masked, path, starts, brace + 1),
+            calls=_extract_calls(body_masked, path, starts, brace + 1, test_ranges),
+            module=_module_at(module_regions, match.start(), base_module),
         ))
     return functions
 
@@ -528,7 +574,7 @@ def _use_tree_entries(masked: str, start: int, end: int, delimiters: dict[int, i
     return [(alias, target, alias_index)]
 
 
-def _parse_use_bindings(masked: str, pattern: re.Pattern[str], path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[UseBinding]:
+def _parse_use_bindings(masked: str, pattern: re.Pattern[str], path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: list[tuple[int, int, str]], base_module: str) -> list[UseBinding]:
     bindings = []
     for match in pattern.finditer(masked):
         if _inside_ranges(match.start(), test_ranges):
@@ -536,8 +582,18 @@ def _parse_use_bindings(masked: str, pattern: re.Pattern[str], path: str, starts
         end = masked.find(";", match.end())
         if end == -1:
             continue
+        scope_start, scope_end = _lexical_scope(masked, delimiters, starts, match.start())
+        module = _module_at(module_regions, match.start(), base_module)
         for alias, target, index in _use_tree_entries(masked, match.end(), end, delimiters):
-            bindings.append(UseBinding(alias=alias, target=target, path=path, line=_line_at(starts, index)))
+            bindings.append(UseBinding(
+                alias=alias,
+                target=target,
+                path=path,
+                line=_line_at(starts, index),
+                scope_start_line=scope_start,
+                scope_end_line=scope_end,
+                module=module,
+            ))
     return bindings
 
 
@@ -547,41 +603,72 @@ def parse_rust_source(text: str, path: str) -> RustFile:
     masked = _mask_rust(text)
     starts = _line_starts(text)
     delimiters = _delimiter_pairs(masked)
-    test_ranges = _cfg_test_ranges(masked, delimiters)
-    impl_regions = _impl_regions(masked, test_ranges, delimiters)
+    test_ranges = cfg_test_item_ranges(masked, delimiters)
+    excluded_ranges = _merge_ranges(test_ranges + _macro_regions(masked, delimiters))
+    impl_regions = _impl_regions(masked, excluded_ranges, delimiters)
+    module_regions = _inline_module_regions(masked, excluded_ranges, delimiters)
+    base_module = module_path_for_file(path)
     return RustFile(
         path=path,
-        structs=_parse_structs(masked, path, starts, test_ranges, delimiters),
-        functions=_parse_functions(masked, text, path, starts, test_ranges, impl_regions, delimiters),
-        reexports=_parse_use_bindings(masked, PUB_USE_RE, path, starts, test_ranges, delimiters),
-        imports=_parse_use_bindings(masked, USE_RE, path, starts, test_ranges, delimiters),
+        structs=_parse_structs(masked, path, starts, excluded_ranges, delimiters, module_regions, base_module),
+        functions=_parse_functions(masked, text, path, starts, excluded_ranges, impl_regions, delimiters, module_regions, base_module),
+        reexports=_parse_use_bindings(masked, PUB_USE_RE, path, starts, excluded_ranges, delimiters, module_regions, base_module),
+        imports=_parse_use_bindings(masked, USE_RE, path, starts, excluded_ranges, delimiters, module_regions, base_module),
     )
 
 
-def _read_rust_file(path: Path, relative: str) -> RustFile:
+def _crate_from_manifest(manifest: Path) -> str | None:
     try:
-        text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as exc:
-        raise RustAstError(f"cannot read Rust file {relative}: {exc}") from exc
-    return parse_rust_source(text, relative)
+        data = tomllib.loads(manifest.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, tomllib.TOMLDecodeError):
+        return None
+    lib = data.get("lib")
+    if isinstance(lib, dict) and isinstance(lib.get("name"), str):
+        return lib["name"].replace("-", "_")
+    package = data.get("package")
+    if isinstance(package, dict) and isinstance(package.get("name"), str):
+        return package["name"].replace("-", "_")
+    return None
 
 
-def parse_rust_file(path: Path, scan_root: Path | None = None) -> RustFile:
-    candidate = path if scan_root is None else Path(scan_root) / path
-    root = Path(scan_root).resolve() if scan_root is not None else candidate.resolve().parent
-    absolute = candidate.resolve()
-    if scan_root is not None and not absolute.is_relative_to(root):
-        raise RustAstError(f"cannot read Rust file {path}: outside scan root")
-    relative = absolute.relative_to(root).as_posix() if absolute.is_relative_to(root) else absolute.as_posix()
+def _crate_for_source(path: Path, root: Path, cache: dict[Path, str | None]) -> str | None:
+    current = path.parent
+    while current.is_relative_to(root):
+        manifest = current / "Cargo.toml"
+        if manifest in cache:
+            crate = cache[manifest]
+        else:
+            crate = _crate_from_manifest(manifest) if manifest.is_file() else None
+            cache[manifest] = crate
+        if crate:
+            return crate
+        if current == root:
+            break
+        current = current.parent
+    return None
+
+
+def _read_rust_file(path: Path, relative: str, crate: str | None = None) -> RustFile:
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        metadata = candidate.stat()
+        descriptor = os.open(path, flags)
     except OSError as exc:
         raise RustAstError(f"cannot read Rust file {relative}: {exc}") from exc
-    if candidate.is_symlink() or not stat.S_ISREG(metadata.st_mode):
-        raise RustAstError(f"cannot read Rust file {relative}: not a regular file")
-    if metadata.st_size > SIZE_CAP_BYTES:
-        raise RustAstError(f"cannot read Rust file {relative}: input exceeds {SIZE_CAP_BYTES} bytes")
-    return _read_rust_file(candidate, relative)
+    try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise RustAstError(f"cannot read Rust file {relative}: not a regular file")
+        with os.fdopen(descriptor, "rb") as handle:
+            descriptor = -1
+            data = handle.read(SIZE_CAP_BYTES + 1)
+    finally:
+        if descriptor != -1:
+            os.close(descriptor)
+    try:
+        text = data.decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise RustAstError(f"cannot read Rust file {relative}: invalid UTF-8 ({exc})") from exc
+    return replace(parse_rust_source(text, relative), crate=crate)
 
 
 def scan_rust_tree(scan_root: Path) -> list[RustFile]:
@@ -617,4 +704,8 @@ def scan_rust_tree(scan_root: Path) -> list[RustFile]:
     if errors:
         raise RustAstError("cannot discover Rust files under {}: {}".format(root, "; ".join(str(error) for error in errors)))
     ordered = sorted(found, key=lambda path: path.relative_to(root).as_posix())
-    return [_read_rust_file(path, path.relative_to(root).as_posix()) for path in ordered]
+    crate_cache: dict[Path, str | None] = {}
+    return [
+        _read_rust_file(path, path.relative_to(root).as_posix(), _crate_for_source(path, root, crate_cache))
+        for path in ordered
+    ]

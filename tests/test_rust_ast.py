@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 
-from shorline.rust_ast import SIZE_CAP_BYTES, RustAstError, parse_rust_file, parse_rust_source, scan_rust_tree
+from shorline.rust_ast import SIZE_CAP_BYTES, RustAstError, parse_rust_source, scan_rust_tree
 
 
 def test_lexer_ignores_comments_strings_raw_strings_and_char_literals():
@@ -167,7 +167,7 @@ def test_deeply_nested_functions_are_bounded():
 
     parsed = parse_rust_source(source, "src/nested.rs")
 
-    assert 1 <= len(parsed.functions) <= 4
+    assert [function.name for function in parsed.functions] == ["outer", "nested0", "nested1", "nested2"]
 
 
 def test_cfg_test_items_and_modules_are_excluded():
@@ -203,28 +203,6 @@ fn visible() {
     assert [struct.name for struct in parsed.structs] == ["Visible"]
     assert [function.name for function in parsed.functions] == ["visible"]
     assert parsed.reexports == []
-
-
-def test_parse_rust_file_enforces_root_regular_file_and_size_cap(tmp_path):
-    scan = tmp_path / "scan"
-    scan.mkdir()
-    (scan / "ok.rs").write_text("fn ok() {}\n", encoding="utf-8")
-
-    assert parse_rust_file(Path("ok.rs"), scan).functions[0].name == "ok"
-
-    oversized = scan / "oversized.rs"
-    oversized.write_bytes(b"x" * (SIZE_CAP_BYTES + 1))
-    with pytest.raises(RustAstError, match="exceeds"):
-        parse_rust_file(Path("oversized.rs"), scan)
-
-    os.mkfifo(scan / "pipe.rs")
-    with pytest.raises(RustAstError, match="not a regular file"):
-        parse_rust_file(Path("pipe.rs"), scan)
-
-    outside = tmp_path / "outside.rs"
-    outside.write_text("fn outside() {}\n", encoding="utf-8")
-    with pytest.raises(RustAstError, match="outside scan root"):
-        parse_rust_file(Path("../outside.rs"), scan)
 
 
 def test_scan_tree_is_deterministic_and_enforces_file_boundaries(tmp_path):
@@ -267,3 +245,127 @@ def test_scan_tree_fails_closed_when_directory_traversal_fails(monkeypatch, tmp_
 
     with pytest.raises(RustAstError, match="cannot discover Rust files"):
         scan_rust_tree(tmp_path)
+
+
+def test_inline_modules_contribute_to_function_module_paths():
+    parsed = parse_rust_source(
+        'pub mod crypto {\n'
+        '    pub fn seal() {}\n'
+        '    mod inner {\n'
+        '        pub fn open() {}\n'
+        '    }\n'
+        '}\n',
+        'src/lib.rs',
+    )
+
+    assert [(function.name, function.module) for function in parsed.functions] == [
+        ("seal", "crypto"),
+        ("open", "crypto::inner"),
+    ]
+
+
+def test_function_scoped_use_records_inner_block_scope():
+    parsed = parse_rust_source(
+        'pub fn caller() {\n'
+        '    {\n'
+        '        use inner::seal;\n'
+        '        seal();\n'
+        '    }\n'
+        '}\n',
+        'src/lib.rs',
+    )
+
+    assert len(parsed.imports) == 1
+    binding = parsed.imports[0]
+    assert binding.scope_start_line == 2
+    assert binding.scope_end_line == 5
+
+
+def test_scan_rust_tree_uses_manifest_lib_and_package_names(tmp_path):
+    renamed = tmp_path / "renamed-dir"
+    (renamed / "src").mkdir(parents=True)
+    (renamed / "Cargo.toml").write_text(
+        '[package]\nname = "package-name"\nversion = "0.1.0"\n[lib]\nname = "renamed_lib"\n',
+        encoding="utf-8",
+    )
+    (renamed / "src" / "lib.rs").write_text("pub fn entry() {}\n", encoding="utf-8")
+    package = tmp_path / "package-dir"
+    (package / "src").mkdir(parents=True)
+    (package / "Cargo.toml").write_text(
+        '[package]\nname = "hyphenated-package"\nversion = "0.1.0"\n',
+        encoding="utf-8",
+    )
+    (package / "src" / "lib.rs").write_text("pub fn entry() {}\n", encoding="utf-8")
+
+    files = scan_rust_tree(tmp_path)
+
+    assert {item.path: item.crate for item in files} == {
+        "renamed-dir/src/lib.rs": "renamed_lib",
+        "package-dir/src/lib.rs": "hyphenated_package",
+    }
+
+
+def test_invalid_utf8_regular_rust_file_fails_closed(tmp_path):
+    (tmp_path / "src").mkdir()
+    target = tmp_path / "src" / "lib.rs"
+    target.write_bytes(b"pub fn entry() {\xff}\n")
+
+    with pytest.raises(RustAstError, match="invalid UTF-8"):
+        scan_rust_tree(tmp_path)
+
+
+def test_nested_use_trees_are_expanded():
+    parsed = parse_rust_source(
+        'use crate::crypto::{\n'
+        '    encrypt::{seal, open},\n'
+        '    encode,\n'
+        '};\n',
+        'src/lib.rs',
+    )
+
+    assert [(item.alias, item.target) for item in parsed.imports] == [
+        ("seal", "crate::crypto::encrypt::seal"),
+        ("open", "crate::crypto::encrypt::open"),
+        ("encode", "crate::crypto::encode"),
+    ]
+
+
+def test_read_rust_file_rejects_open_time_symlink_replacement(tmp_path):
+    from shorline.rust_ast import _read_rust_file
+
+    outside = tmp_path / "outside.rs"
+    outside.write_text("fn outside() {}\n", encoding="utf-8")
+    link = tmp_path / "linked.rs"
+    link.symlink_to(outside)
+
+    with pytest.raises(RustAstError):
+        _read_rust_file(link, "linked.rs")
+
+
+def test_macro_definitions_and_invocations_do_not_create_concrete_items():
+    parsed = parse_rust_source(
+        'macro_rules! define_crypto {\n'
+        '    () => {\n'
+        '        pub fn generated() {}\n'
+        '        pub struct Generated {\n'
+        '            signature: Vec<u8>,\n'
+        '        }\n'
+        '        use hidden::path;\n'
+        '    };\n'
+        '}\n'
+        'define_crypto! {\n'
+        '    fn invocation_hidden() {}\n'
+        '}\n'
+        'pub fn visible() {\n'
+        '    foo!(fn parenthesized_hidden() {});\n'
+        '    foo!(hidden_call());\n'
+        '    use real::path;\n'
+        '    real::path();\n'
+        '}\n',
+        'src/lib.rs',
+    )
+
+    assert [function.name for function in parsed.functions] == ["visible"]
+    assert parsed.structs == []
+    assert [(item.alias, item.target) for item in parsed.imports] == [("path", "real::path")]
+    assert [call.call_path for call in parsed.functions[0].calls] == ["real::path"]

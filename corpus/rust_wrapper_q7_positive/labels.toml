@@ -10,7 +10,7 @@ rule_id = "shl.rust.q7.crossfile_verify_wrapper"
 class = "Q7"
 algorithm = "ed25519"
 path = "src/gossip.rs"
-line = 6
+line = 8
 
 [[forbid]]
 rule_id = "shl.rust.q6.crossfile_verify_wrapper"
@@ -19,5 +19,5 @@ lookalike = "crate::identity::verify"
 [[forbid]]
 class = "Q6"
 path = "src/gossip.rs"
-line = 6
+line = 8
 lookalike = "crate::identity::verify"

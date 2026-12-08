@@ -18,7 +18,7 @@ from shorline.manifest import ManifestParseError, ProviderEvidence, scan_manifes
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
 from shorline.registry import Registry, RegistryValidationError, load_registry
 from shorline.rust_ast import RustAstError, scan_rust_tree
-from shorline.rust_crossfile import run_rust_crossfile
+from shorline.rust_crossfile import RustCrossfileError, run_rust_crossfile
 from shorline.semgrep_runner import SemgrepExecutionError, run_semgrep
 from shorline.test_scope import is_test_location
 
@@ -206,7 +206,10 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         rust_files = scan_rust_tree(scan_root.resolve())
     except RustAstError as exc:
         raise OperationalError(str(exc)) from exc
-    crossfile_findings = run_rust_crossfile(rust_files, semgrep_findings)
+    try:
+        crossfile_findings = run_rust_crossfile(rust_files, semgrep_findings)
+    except (RustCrossfileError, RecursionError) as exc:
+        raise OperationalError(f"cross-file Rust analysis failed: {exc}") from exc
 
     findings: list[Finding] = []
     inventory: list[InventoryItem] = []
