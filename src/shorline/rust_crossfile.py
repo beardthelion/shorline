@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 import re
+from bisect import bisect_left
+from collections import deque
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 from typing import Callable, Iterable, Sequence
@@ -8,13 +10,14 @@ from typing import Callable, Iterable, Sequence
 from shorline.classifier import DEFAULT_EXPOSURE, DEFAULT_SEVERITY
 from shorline.ids import stable_finding_id
 from shorline.models import Evidence, Finding, Location
-from shorline.rust_ast import CONTROL_WORDS, CallSite, FnDef, RustFile, StructDef, _mask_rust, _mask_rust_without_macros, _split_top_level, module_path_for_file
+from shorline.rust_ast import CONTROL_WORDS, CallSite, FnDef, RustFile, StructDef, _delimiter_pairs, _mask_rust, _mask_rust_without_macros, _split_top_level, module_path_for_file
 
 MAX_WRAPPER_DEPTH = 3
 MAX_PROPAGATION_STATES = 100_000
 PROPAGATED_CLASSES = {"Q2", "Q6", "Q7"}
 SIGNATURE_CLASSES = {"Q6", "Q7"}
 FRESHNESS_RE = re.compile(r"(?i)(?:expiry|expires|exp|max_age|window|nonce)")
+FRESHNESS_NAME_PARTS = {"exp", "expire", "expires", "expiry", "expiration", "window", "nonce"}
 SIGNATURE_FIELD_NAMES = {"signature", "sig"}
 ALGORITHM_TAG_FIELDS = {"alg", "algorithm", "key_type", "sig_type"}
 SERIALIZE_DERIVES = {"serialize", "deserialize"}
@@ -28,7 +31,11 @@ SIGN_INPUT_USE_RE = re.compile(
     re.DOTALL,
 )
 ASSIGNMENT_RE = re.compile(r"\blet\s+(?:mut\s+)?(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=")
-FRESHNESS_ASSIGNMENT_RE = re.compile(r"(?:\blet\s+(?:mut\s+)?)?\b(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=(?!=)")
+BINDING_RE = re.compile(r"(?P<let>\blet\s+(?:mut\s+)?)?(?<![A-Za-z0-9_.:])(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;{}]+)?=(?![=>])")
+MUTATION_RE = re.compile(
+    r"(?<![A-Za-z0-9_.:])(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<method>extend_from_slice|extend|push|append|insert|clear)\s*\("
+)
+MAX_ALIAS_EXPANSION_STEPS = 1024
 
 
 class RustCrossfileError(RuntimeError):
@@ -162,6 +169,7 @@ class RustSymbolIndex:
         self._module_by_key: dict[_FunctionKey, str] = {}
         self._alias_resolution_cache: dict[str, list[_FunctionKey]] = {}
         self._module_alias_resolution_cache: dict[str, list[_FunctionKey]] = {}
+        self._aliases_by_specificity: list[str] | None = None
         self._crate_names = {
             name
             for name in (_crate_name(item.path, item.crate) for item in self.files)
@@ -193,7 +201,7 @@ class RustSymbolIndex:
                         containing.append((function.end_line - function.line, -function.line, _function_key(function)))
                 owner = sorted(containing)[0][2] if containing else None
                 target = _reexport_target(use_import.target, use_import.module or file_module)
-                imports.setdefault(use_import.alias, []).append((target, owner, use_import.scope_start_line, use_import.scope_end_line))
+                imports.setdefault(use_import.alias, []).append((target, owner, use_import.scope_start_offset, use_import.scope_end_offset))
             self._imports_by_file[rust_file.path] = imports
 
         self._alias_keys: dict[str, list[_FunctionKey]] = {}
@@ -261,16 +269,20 @@ class RustSymbolIndex:
         if path in self._module_alias_resolution_cache:
             return list(self._module_alias_resolution_cache[path])
         matches = []
-        queue = [(path, 0)]
+        queue = deque([(path, 0)])
         processed = set()
         steps = 0
-        while queue and steps < 1024:
-            current, depth = queue.pop(0)
+        if self._aliases_by_specificity is None:
+            self._aliases_by_specificity = sorted(self._aliases, key=lambda item: (-item.count("::"), item))
+        while queue:
+            if steps >= MAX_ALIAS_EXPANSION_STEPS:
+                raise RustCrossfileError(f"cross-file Rust alias expansion exceeded {MAX_ALIAS_EXPANSION_STEPS} steps resolving {path}")
+            current, depth = queue.popleft()
             steps += 1
             if current in processed or depth > len(self._aliases) + 1:
                 continue
             processed.add(current)
-            for alias in sorted(self._aliases, key=lambda item: (-item.count("::"), item)):
+            for alias in self._aliases_by_specificity:
                 if current != alias and not current.startswith(f"{alias}::"):
                     continue
                 suffix = current[len(alias):]
@@ -285,7 +297,7 @@ class RustSymbolIndex:
         self._module_alias_resolution_cache[path] = result
         return list(result)
 
-    def _import_targets(self, function: FnDef, alias: str, call_line: int | None = None) -> list[str]:
+    def _import_targets(self, function: FnDef, alias: str, call_offset: int | None = None) -> list[str]:
         entries = self._imports_by_file.get(function.path, {}).get(alias, [])
         caller_key = _function_key(function)
 
@@ -293,8 +305,8 @@ class RustSymbolIndex:
             return (
                 scope_start is None
                 or scope_end is None
-                or call_line is None
-                or scope_start <= call_line <= scope_end
+                or call_offset is None
+                or scope_start <= call_offset <= scope_end
             )
 
         scoped = [
@@ -318,18 +330,18 @@ class RustSymbolIndex:
             for _target, owner, _scope_start, _scope_end in self._imports_by_file.get(function.path, {}).get(alias, [])
         )
 
-    def _rewrite_import_path(self, path: str, function: FnDef, call_line: int | None = None) -> str | None:
+    def _rewrite_import_path(self, path: str, function: FnDef, call_offset: int | None = None) -> str | None:
         root, separator, rest = path.partition("::")
         if not separator:
             return None
-        targets = self._import_targets(function, root, call_line)
+        targets = self._import_targets(function, root, call_offset)
         if len(targets) != 1:
             return None
         return f"{targets[0]}::{rest}"
 
-    def _resolve_path(self, path: str, caller_module: str, function: FnDef, call_line: int | None = None) -> list[_FunctionKey]:
+    def _resolve_path(self, path: str, caller_module: str, function: FnDef, call_offset: int | None = None) -> list[_FunctionKey]:
         path = path.strip().removeprefix("::")
-        rewritten = self._rewrite_import_path(path, function, call_line)
+        rewritten = self._rewrite_import_path(path, function, call_offset)
         return self._resolve_expanded_path(rewritten or path, caller_module, _function_key(function))
 
     def _resolve_expanded_path(self, path: str, caller_module: str, caller_key: _FunctionKey) -> list[_FunctionKey]:
@@ -394,7 +406,7 @@ class RustSymbolIndex:
                 if not function.impl_type:
                     return []
                 type_path = _join_path(module, function.impl_type)
-        return self._resolve_path(f"{type_path}::{call.name}", module, function, call.line)
+        return self._resolve_path(f"{type_path}::{call.name}", module, function, function.body_offset + call.offset)
 
     def resolve_call(self, caller: _FunctionKey, call: CallSite) -> list[_FunctionKey]:
         function = self._functions[caller]
@@ -402,9 +414,9 @@ class RustSymbolIndex:
         if call.receiver:
             return self._resolve_method(caller, call)
         if "::" in (call.call_path or ""):
-            return self._resolve_path(call.call_path or call.name, module, function, call.line)
+            return self._resolve_path(call.call_path or call.name, module, function, function.body_offset + call.offset)
 
-        import_targets = self._import_targets(function, call.name, call.line)
+        import_targets = self._import_targets(function, call.name, function.body_offset + call.offset)
         if import_targets:
             if len(import_targets) != 1:
                 return []
@@ -434,37 +446,170 @@ def build_symbol_index(rust_files: Sequence[RustFile]) -> RustSymbolIndex:
     return RustSymbolIndex(rust_files)
 
 
-def _rejecting_if_conditions(masked: str) -> list[str]:
-    conditions = []
-    for match in re.finditer(r"\bif\b", masked):
-        cursor = match.end()
-        round_depth = 0
-        condition_end = None
-        while cursor < len(masked):
-            char = masked[cursor]
-            if char == "(":
-                round_depth += 1
-            elif char == ")":
-                round_depth = max(0, round_depth - 1)
-            elif char == ";" and round_depth == 0:
-                break
-            elif char == "{" and round_depth == 0:
-                condition_end = cursor
-                break
+IDENTIFIER = r"[A-Za-z_][A-Za-z0-9_]*"
+FIELD_PATH = rf"{IDENTIFIER}(?:\s*\.\s*{IDENTIFIER})*"
+REJECTING_EXIT_RE = re.compile(r"\breturn\s+false\b|\breturn\s+Err\s*\(|\bpanic\s*!")
+EXPIRED_RIGHT_OPERAND_RE = re.compile(rf"(?<![-=>])>(?!>)=?\s*\(?\s*(?P<operand>{FIELD_PATH})")
+EXPIRED_LEFT_OPERAND_RE = re.compile(rf"(?<![A-Za-z0-9_.])(?P<operand>{FIELD_PATH})\s*\)?\s*(?<!<)<(?!<)")
+FIELD_ACCESS_RE = re.compile(rf"(?<![A-Za-z0-9_.])(?P<root>{IDENTIFIER})(?P<fields>(?:\s*\.\s*{IDENTIFIER})+)")
+MAX_BINDING_LOOKBACK = 64
+MAX_FRESHNESS_WALK = 256
+
+
+def _is_freshness_name(identifier: str) -> bool:
+    parts = [part for part in identifier.lower().split("_") if part]
+    if any(part in FRESHNESS_NAME_PARTS for part in parts):
+        return True
+    return any(first == "max" and second == "age" for first, second in zip(parts, parts[1:]))
+
+
+def _path_segments(path: str) -> list[str]:
+    return [segment.strip() for segment in path.split(".")]
+
+
+def _brace_owners(masked: str, positions: Iterable[int]) -> tuple[dict[int, int], dict[int, int | None]]:
+    ordered = sorted(set(positions))
+    owners: dict[int, int | None] = {}
+    pairs: dict[int, int] = {}
+    stack: list[int] = []
+    cursor = 0
+    for brace in re.finditer(r"[{}]", masked):
+        while cursor < len(ordered) and ordered[cursor] < brace.start():
+            owners[ordered[cursor]] = stack[-1] if stack else None
             cursor += 1
-        if condition_end is None:
+        if brace.group() == "{":
+            stack.append(brace.start())
+        elif stack:
+            pairs[stack.pop()] = brace.start()
+    for position in ordered[cursor:]:
+        owners[position] = stack[-1] if stack else None
+    return pairs, owners
+
+
+@dataclass(frozen=True)
+class _Binding:
+    variable: str
+    start: int
+    value_start: int
+    value_end: int
+    kind: str
+    visible_until: int
+
+
+class _Bindings:
+    """Assignments and mutations in one function body, ordered by offset."""
+
+    def __init__(self, masked: str):
+        self.masked = masked
+        delimiters = _delimiter_pairs(masked)
+        found = []
+        for match in BINDING_RE.finditer(masked):
+            end = masked.find(";", match.end())
+            found.append((match.start(), match.group("var"), "let" if match.group("let") else "assign", match.end(), len(masked) if end == -1 else end))
+        for match in MUTATION_RE.finditer(masked):
+            open_paren = match.end() - 1
+            close = delimiters.get(open_paren, len(masked))
+            kind = "clear" if match.group("method") == "clear" else "mutate"
+            found.append((match.start(), match.group("var"), kind, open_paren + 1, close))
+        brace_pairs, owners = _brace_owners(masked, [item[0] for item in found])
+        self.by_variable: dict[str, list[_Binding]] = {}
+        for start, variable, kind, value_start, value_end in sorted(found):
+            owner = owners[start]
+            visible_until = len(masked) if kind != "let" or owner is None else brace_pairs.get(owner, len(masked))
+            self.by_variable.setdefault(variable, []).append(_Binding(variable, start, value_start, value_end, kind, visible_until))
+        self._starts = {variable: [item.start for item in items] for variable, items in self.by_variable.items()}
+        self._values = {
+            variable: [item for item in items if item.kind in {"let", "assign"}]
+            for variable, items in self.by_variable.items()
+        }
+        self._value_starts = {variable: [item.start for item in items] for variable, items in self._values.items()}
+        self._processed: dict[str, set[int]] = {}
+
+    def text(self, binding: _Binding) -> str:
+        return self.masked[binding.value_start:binding.value_end]
+
+    def value_at(self, variable: str, offset: int) -> _Binding | None:
+        values = self._values.get(variable, [])
+        position = bisect_left(self._value_starts.get(variable, []), offset) - 1
+        steps = 0
+        while position >= 0 and steps < MAX_BINDING_LOOKBACK:
+            binding = values[position]
+            if binding.visible_until >= offset:
+                return binding
+            position -= 1
+            steps += 1
+        return None
+
+    def contributions(self, variable: str, offset: int) -> list[_Binding]:
+        """Bindings that built the value `variable` holds at `offset`, newest first.
+
+        Walks back to the nearest reset (a visible `let`, a plain assignment, or `clear()`), so a
+        write to a binding that was later shadowed or replaced does not count. Each binding is
+        returned at most once per instance, which keeps repeated walks linear.
+        """
+        items = self.by_variable.get(variable, [])
+        processed = self._processed.setdefault(variable, set())
+        position = bisect_left(self._starts.get(variable, []), offset) - 1
+        result = []
+        while position >= 0 and position not in processed:
+            binding = items[position]
+            processed.add(position)
+            if binding.kind == "let" and binding.visible_until < offset:
+                position -= 1
+                continue
+            if binding.kind != "clear":
+                result.append(binding)
+            if binding.kind != "mutate":
+                break
+            position -= 1
+        return result
+
+
+def _condition_stops(masked: str, delimiters: dict[int, int]) -> list[int | None]:
+    stops: list[int | None] = [None] * (len(masked) + 1)
+    for index in range(len(masked) - 1, -1, -1):
+        char = masked[index]
+        if char in "{;":
+            stops[index] = index
+        elif char in "([" and index in delimiters:
+            stops[index] = stops[delimiters[index] + 1]
+        else:
+            stops[index] = stops[index + 1]
+    return stops
+
+
+def _follows_else(masked: str, index: int) -> bool:
+    cursor = index - 1
+    while cursor >= 0 and masked[cursor].isspace():
+        cursor -= 1
+    return cursor >= 3 and masked[cursor - 3:cursor + 1] == "else" and (cursor < 4 or not (masked[cursor - 4].isalnum() or masked[cursor - 4] == "_"))
+
+
+def _rejecting_if_conditions(masked: str) -> list[tuple[int, str]]:
+    """Conditions of `if` gates that reject before the end of `masked` on every path.
+
+    The gate must sit in a block that is still open at the end of `masked` (so it runs before the
+    verify call that truncates the body), must not be an `else if`, and its own block must contain
+    a rejecting exit at its top level. One pass over the text keeps the cost linear.
+    """
+    if_matches = list(re.finditer(r"\bif\b", masked))
+    if not if_matches:
+        return []
+    exits = [match.start() for match in REJECTING_EXIT_RE.finditer(masked)]
+    brace_pairs, owners = _brace_owners(masked, [match.start() for match in if_matches] + exits)
+    rejecting_blocks = {owners[position] for position in exits if owners[position] is not None}
+    stops = _condition_stops(masked, _delimiter_pairs(masked))
+    conditions = []
+    for match in if_matches:
+        owner = owners[match.start()]
+        if owner is not None and owner in brace_pairs:
             continue
-        depth = 1
-        end = condition_end + 1
-        while end < len(masked) and depth:
-            if masked[end] == "{":
-                depth += 1
-            elif masked[end] == "}":
-                depth -= 1
-            end += 1
-        body = masked[condition_end + 1:end - 1]
-        if re.search(r"\breturn\s+false\b|\breturn\s+Err\s*\(|\bpanic!\s*\(", body):
-            conditions.append(masked[match.end():condition_end])
+        if _follows_else(masked, match.start()):
+            continue
+        brace = stops[match.end()]
+        if brace is None or masked[brace] != "{" or brace not in brace_pairs or brace not in rejecting_blocks:
+            continue
+        conditions.append((match.start(), masked[match.end():brace]))
     return conditions
 
 
@@ -500,19 +645,21 @@ def _root_identifier(expression: str) -> str | None:
     return match.group(1) if match else None
 
 
-def _root_closure(variable: str, assignments: dict[str, str]) -> set[str]:
+def _root_closure(variable: str, offset: int, bindings: _Bindings) -> set[str]:
     roots = set()
-    current = variable
-    while current and current not in roots:
+    current: str | None = variable
+    at = offset
+    while current and current not in roots and len(roots) < MAX_BINDING_LOOKBACK:
         roots.add(current)
-        expression = assignments.get(current)
-        if expression is None:
+        binding = bindings.value_at(current, at)
+        if binding is None:
             break
-        current = _root_identifier(expression)
+        current = _root_identifier(bindings.text(binding))
+        at = binding.start
     return roots
 
 
-def _artifact_roots(masked: str, argument_text: str, call: CallSite | None) -> set[str]:
+def _artifact_roots(bindings: _Bindings, argument_text: str, call: CallSite | None) -> set[str]:
     arguments = _split_top_level(argument_text)
     seeds = set()
     if call is not None and call.receiver:
@@ -523,113 +670,110 @@ def _artifact_roots(masked: str, argument_text: str, call: CallSite | None) -> s
         root = _root_identifier(arguments[0])
         if root:
             seeds.add(root)
-    grouped = _assignments_by_variable(masked)
-    assignments = {variable: expressions[-1] for variable, expressions in grouped.items()}
     connected = set()
     for seed in seeds:
-        connected.update(_root_closure(seed, assignments))
+        connected.update(_root_closure(seed, len(bindings.masked), bindings))
     return connected
 
 
-def _freshness_identifiers(expression: str) -> list[str]:
-    return sorted({
-        identifier
-        for identifier in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expression)
-        if FRESHNESS_RE.search(identifier)
-    })
-
-
-def _enforces_maximum_age(expression: str) -> bool:
-    for identifier in _freshness_identifiers(expression):
-        for match in re.finditer(rf"\b{re.escape(identifier)}\b", expression):
-            after = expression[match.end():]
-            right_of_expired_comparison = re.search(
-                rf">=?\s*\(?\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)*{re.escape(identifier)}\b",
-                expression,
-            )
-            if right_of_expired_comparison or re.match(r"\s*\)?\s*<=?", after):
-                return True
-    return False
-
-
-def _has_artifact_freshness_access(expression: str, artifact_roots: set[str], assignments: dict[str, str]) -> bool:
-    if not artifact_roots:
-        return False
-    for match in re.finditer(r"\b([A-Za-z_][A-Za-z0-9_]*)\s*\.\s*([A-Za-z_][A-Za-z0-9_]*)\b", expression):
-        if FRESHNESS_RE.search(match.group(2)) and _root_closure(match.group(1), assignments) & artifact_roots:
+def _has_artifact_freshness_access(expression: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
+    for match in FIELD_ACCESS_RE.finditer(expression):
+        fields = _path_segments(match.group("fields"))[1:]
+        if any(_is_freshness_name(field) for field in fields) and _root_closure(match.group("root"), offset, bindings) & artifact_roots:
             return True
     return False
 
 
-def _assignment_expressions(masked: str) -> list[tuple[str, str]]:
-    assignments = []
-    for assignment in FRESHNESS_ASSIGNMENT_RE.finditer(masked):
-        end = masked.find(";", assignment.end())
-        if end == -1:
-            continue
-        assignments.append((assignment.group("var"), masked[assignment.end():end]))
-    return assignments
-
-
-def _assignments_by_variable(masked: str) -> dict[str, list[str]]:
-    grouped: dict[str, list[str]] = {}
-    for variable, expression in _assignment_expressions(masked):
-        grouped.setdefault(variable, []).append(expression)
-    return grouped
-
-
-def _freshness_depends_on_artifact(variable: str, expression: str, artifact_roots: set[str], assignments_by_variable: dict[str, list[str]]) -> bool:
-    if not artifact_roots:
-        return False
-    assignments = {name: expressions[-1] for name, expressions in assignments_by_variable.items()}
-    if _has_artifact_freshness_access(expression, artifact_roots, assignments):
-        return True
-    pending = [variable]
+def _variable_holds_artifact_freshness(variable: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
+    pending = [(variable, offset)]
     seen = set()
-    while pending:
-        current = pending.pop()
-        if current in seen:
+    while pending and len(seen) < MAX_FRESHNESS_WALK:
+        current, at = pending.pop()
+        binding = bindings.value_at(current, at)
+        if binding is None or (current, binding.start) in seen:
             continue
-        seen.add(current)
-        expressions = assignments_by_variable.get(current, [])
-        if expressions:
-            expression = expressions[-1]
-            if _has_artifact_freshness_access(expression, artifact_roots, assignments):
+        seen.add((current, binding.start))
+        expression = bindings.text(binding)
+        if _has_artifact_freshness_access(expression, binding.start, artifact_roots, bindings):
+            return True
+        for identifier in re.findall(rf"\b{IDENTIFIER}\b", expression):
+            pending.append((identifier, binding.start))
+    return False
+
+
+def _operand_bound_to_artifact(operand: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
+    segments = _path_segments(operand)
+    if len(segments) > 1:
+        return (
+            any(_is_freshness_name(segment) for segment in segments[1:])
+            and bool(_root_closure(segments[0], offset, bindings) & artifact_roots)
+        )
+    return _is_freshness_name(segments[0]) and _variable_holds_artifact_freshness(segments[0], offset, artifact_roots, bindings)
+
+
+def _top_level_disjuncts(condition: str) -> list[str]:
+    parts = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(condition):
+        char = condition[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and condition.startswith("||", index):
+            parts.append(condition[start:index])
+            index += 2
+            start = index
+            continue
+        index += 1
+    parts.append(condition[start:])
+    return parts
+
+
+def _condition_enforces_artifact_freshness(condition: str, offset: int, artifact_roots: set[str], bindings: _Bindings, depth: int = 0) -> bool:
+    """True when some `||` branch alone rejects an expired artifact.
+
+    A branch counts only when it has no `&&` or negation, and the freshness operand of its
+    expired comparison is itself bound to the signed artifact. A bare boolean variable is
+    followed to the assignment that reaches this offset.
+    """
+    for disjunct in _top_level_disjuncts(condition):
+        text = disjunct.strip()
+        if "&&" in text or re.search(r"!(?!=)", text):
+            continue
+        variable = re.fullmatch(rf"\(*\s*({IDENTIFIER})\s*\)*", text)
+        if variable is not None:
+            binding = bindings.value_at(variable.group(1), offset)
+            if depth < 2 and binding is not None and _condition_enforces_artifact_freshness(
+                bindings.text(binding), binding.start, artifact_roots, bindings, depth + 1
+            ):
                 return True
-            for identifier in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", expression):
-                if identifier not in seen:
-                    pending.append(identifier)
+            continue
+        operands = [match.group("operand") for match in EXPIRED_RIGHT_OPERAND_RE.finditer(text)]
+        operands.extend(match.group("operand") for match in EXPIRED_LEFT_OPERAND_RE.finditer(text))
+        if any(_operand_bound_to_artifact(operand, offset, artifact_roots, bindings) for operand in operands):
+            return True
     return False
 
 
 def has_bounded_freshness(function: FnDef, before_offset: int | None = None, call: CallSite | None = None) -> bool:
     body = function.body_text if before_offset is None else function.body_text[:before_offset]
     masked = _mask_rust_without_macros(body)
-    argument_text = _call_argument_text(function, call)
-    artifact_roots = _artifact_roots(masked, argument_text, call)
-    assignments_by_variable = _assignments_by_variable(masked)
-    freshness_expressions = {}
-    for variable, expressions in assignments_by_variable.items():
-        expression = expressions[-1]
-        if ("<" in expression or ">" in expression) and FRESHNESS_RE.search(expression):
-            freshness_expressions[variable] = expression
-    candidates = []
-    for condition in _rejecting_if_conditions(masked):
-        if ("<" in condition or ">" in condition) and FRESHNESS_RE.search(condition):
-            candidates.append(condition)
-        for variable in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", condition):
-            expression = freshness_expressions.get(variable)
-            if expression is not None:
-                candidates.append(expression)
-    for expression in candidates:
-        if not _enforces_maximum_age(expression):
-            continue
-        if any(
-            _freshness_depends_on_artifact(variable, expression, artifact_roots, assignments_by_variable)
-            for variable in _freshness_identifiers(expression)
-        ):
-            return True
-    return False
+    if not FRESHNESS_RE.search(masked):
+        return False
+    conditions = _rejecting_if_conditions(masked)
+    if not conditions:
+        return False
+    bindings = _Bindings(masked)
+    artifact_roots = _artifact_roots(bindings, _call_argument_text(function, call), call)
+    if not artifact_roots:
+        return False
+    return any(
+        _condition_enforces_artifact_freshness(condition, offset, artifact_roots, bindings)
+        for offset, condition in conditions
+    )
 
 
 def _observations(items: Iterable[object]) -> list[CryptoObservation]:
@@ -884,32 +1028,69 @@ def _is_sign_or_verify_function(function: FnDef) -> bool:
     return re.search(r"(?:\.\s*|::)(?:sign|verify)(?:_[A-Za-z0-9_]+)?(?![A-Za-z0-9_])\s*\(", _masked_body(function), re.IGNORECASE) is not None
 
 
+SIGN_CALL_RE = re.compile(
+    rf"(?:(?P<receiver>{FIELD_PATH})\s*\.\s*)?(?<![A-Za-z0-9_])(?P<method>(?:sign|verify)(?:_[A-Za-z0-9_]+)?)(?![A-Za-z0-9_])\s*\("
+)
+TAG_FIELD_PATTERN = "(?:" + "|".join(re.escape(field) for field in sorted(ALGORITHM_TAG_FIELDS)) + ")"
+
+
+def _signed_roots(masked: str, bindings: _Bindings) -> set[str]:
+    delimiters = _delimiter_pairs(masked)
+    roots = set()
+    for match in SIGN_CALL_RE.finditer(masked):
+        open_paren = match.end() - 1
+        close = delimiters.get(open_paren)
+        expressions = [] if close is None else _split_top_level(masked[open_paren + 1:close])
+        if match.group("receiver"):
+            expressions.append(match.group("receiver"))
+        for expression in expressions:
+            root = _root_identifier(expression)
+            if root:
+                roots.update(_root_closure(root, match.start(), bindings))
+    return roots
+
+
 def _reads_algorithm_tag(
     function: FnDef,
     struct: StructDef,
     index: RustSymbolIndex | None = None,
     seen: frozenset[_FunctionKey] = frozenset(),
+    targets: frozenset[str] | None = None,
 ) -> bool:
+    """True when the function reads the algorithm tag of the value it signs or verifies.
+
+    At the top level the read must go through a binding of the struct's type that also reaches
+    a sign or verify call. A helper counts when that binding is passed to it and the helper
+    reads the tag of the matching parameter.
+    """
     masked = _masked_body(function)
-    bindings = {
-        name
-        for name, type_text in function.params
-        if re.search(rf"\b{re.escape(struct.name)}\b", type_text)
-    }
+    bindings = _Bindings(masked)
+    if targets is None:
+        typed = {
+            name
+            for name, type_text in function.params
+            if re.search(rf"\b{re.escape(struct.name)}\b", type_text)
+        }
+        for match in re.finditer(
+            rf"\blet\s+(?:mut\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*[^=;]*\b{re.escape(struct.name)}\b",
+            masked,
+        ):
+            typed.add(match.group("name"))
+        targets = frozenset(typed & _signed_roots(masked, bindings))
+    if not targets:
+        return False
+
+    def reaches_target(name: str, offset: int) -> bool:
+        return bool(_root_closure(name, offset, bindings) & targets)
+
+    for match in re.finditer(rf"(?<![A-Za-z0-9_.])(?P<name>{IDENTIFIER})\s*\.\s*{TAG_FIELD_PATTERN}\b", masked):
+        if reaches_target(match.group("name"), match.start()):
+            return True
     for match in re.finditer(
-        rf"\blet\s+(?:mut\s+)?(?P<name>[A-Za-z_][A-Za-z0-9_]*)\s*:\s*[^=;]*\b{re.escape(struct.name)}\b",
+        rf"\blet\s+{re.escape(struct.name)}\s*\{{(?P<fields>[^}}]*)\}}\s*=\s*&?\s*(?P<name>{IDENTIFIER})\b",
         masked,
     ):
-        bindings.add(match.group("name"))
-    tag_re = "(?:" + "|".join(re.escape(field) for field in sorted(ALGORITHM_TAG_FIELDS)) + ")"
-    if any(re.search(rf"\b{re.escape(binding)}\s*\.\s*{tag_re}\b", masked) for binding in bindings):
-        return True
-    for binding in bindings:
-        destructured = re.search(
-            rf"\blet\s+{re.escape(struct.name)}\s*\{{(?P<fields>[^}}]*)\}}\s*=\s*{re.escape(binding)}\b",
-            masked,
-        )
-        if destructured and re.search(tag_re, destructured.group("fields")):
+        if re.search(TAG_FIELD_PATTERN, match.group("fields")) and reaches_target(match.group("name"), match.start()):
             return True
     if index is None or len(seen) >= 2:
         return False
@@ -918,11 +1099,31 @@ def _reads_algorithm_tag(
         return False
     next_seen = seen | {caller_key}
     for call in function.calls:
+        passed = []
+        if call.receiver:
+            receiver_root = _root_identifier(call.receiver)
+            if receiver_root and reaches_target(receiver_root, call.offset):
+                passed.append(-1)
+        for position, argument in enumerate(_split_top_level(_call_argument_text(function, call))):
+            root = _root_identifier(argument)
+            if root and reaches_target(root, call.offset):
+                passed.append(position)
+        if not passed:
+            continue
         for target in index.resolve_call(caller_key, call):
             target_function = index.function(target)
             if index.crate_by_path.get(target_function.path) != index.crate_by_path.get(function.path):
                 continue
-            if _reads_algorithm_tag(target_function, struct, index, next_seen):
+            names = [name for name, _type_text in target_function.params]
+            shift = 1 if call.receiver and names[:1] == ["self"] else 0
+            parameters = set()
+            for position in passed:
+                slot = 0 if position == -1 else position + shift
+                if position == -1 and shift == 0:
+                    continue
+                if slot < len(names):
+                    parameters.add(names[slot])
+            if parameters and _reads_algorithm_tag(target_function, struct, index, next_seen, frozenset(parameters)):
                 return True
     return False
 
@@ -1063,46 +1264,26 @@ def _expression_identifiers(text: str) -> list[str]:
     ]
 
 
-def _assignment_segments(masked: str, variable: str) -> list[tuple[int, int]]:
-    segments = []
-    assignment_re = re.compile(rf"\blet\s+(?:mut\s+)?{re.escape(variable)}\s*(?::[^=;]+)?=")
-    for match in assignment_re.finditer(masked):
-        end = masked.find(";", match.end())
-        if end != -1:
-            segments.append((match.end(), end))
-    mutation_re = re.compile(rf"\b{re.escape(variable)}\s*\.\s*(?:extend_from_slice|extend|push|append|insert)\s*\(")
-    for match in mutation_re.finditer(masked):
-        depth = 1
-        cursor = match.end()
-        while cursor < len(masked) and depth:
-            if masked[cursor] == "(":
-                depth += 1
-            elif masked[cursor] == ")":
-                depth -= 1
-            cursor += 1
-        if depth == 0:
-            segments.append((match.end(), cursor - 1))
-    return segments
-
-
 def _construction_marker_present(body: str, marker_present: Callable[[str], bool]) -> bool:
-    masked = _mask_rust(body)
+    """True when a marker reaches the returned bytes through the writes that build them.
+
+    Follows each output identifier back through the assignment that reaches it and the
+    mutations made after that assignment, in statement order, so a marker written to a binding
+    that is later shadowed, reassigned or cleared does not count.
+    """
+    bindings = _Bindings(_mask_rust(body))
     for start, end in _output_expression_spans(body):
         expression = body[start:end]
         if marker_present(expression):
             return True
-        queue = _expression_identifiers(expression)
-        seen = set()
+        queue = deque((variable, start) for variable in _expression_identifiers(expression))
         while queue:
-            variable = queue.pop(0)
-            if variable in seen:
-                continue
-            seen.add(variable)
-            for segment_start, segment_end in _assignment_segments(masked, variable):
-                segment_expression = body[segment_start:segment_end]
+            variable, offset = queue.popleft()
+            for binding in bindings.contributions(variable, offset):
+                segment_expression = body[binding.value_start:binding.value_end]
                 if marker_present(segment_expression):
                     return True
-                queue.extend(_expression_identifiers(segment_expression))
+                queue.extend((name, binding.start) for name in _expression_identifiers(segment_expression))
     return False
 
 

@@ -51,6 +51,7 @@ class FnDef:
     body_text: str
     calls: list[CallSite]
     module: str | None = None
+    body_offset: int = 0
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,8 @@ class UseBinding:
     scope_start_line: int | None = None
     scope_end_line: int | None = None
     module: str | None = None
+    scope_start_offset: int | None = None
+    scope_end_offset: int | None = None
 
 
 @dataclass(frozen=True)
@@ -536,6 +539,7 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
             body_text=original[brace + 1:end],
             calls=_extract_calls(body_masked, path, starts, brace + 1, test_ranges),
             module=_module_at(module_regions, match.start(), base_module),
+            body_offset=brace + 1,
         ))
     return functions
 
@@ -643,6 +647,8 @@ def _parse_use_bindings(masked: str, pattern: re.Pattern[str], path: str, starts
                 scope_start_line=scope_start,
                 scope_end_line=scope_end,
                 module=module,
+                scope_start_offset=None if scope is None else scope[0],
+                scope_end_offset=None if scope is None else scope[1],
             ))
     return bindings
 

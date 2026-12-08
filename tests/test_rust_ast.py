@@ -415,3 +415,18 @@ def test_inline_module_nesting_beyond_cap_fails_closed():
 
     with pytest.raises(RustAstError, match="inline module nesting"):
         parse_rust_source(source, "src/lib.rs")
+
+
+def test_cfg_test_item_boundary_ignores_semicolon_inside_parameter_type():
+    from shorline.test_scope import test_line_ranges
+
+    source = (
+        "#[cfg(test)]\n"
+        "fn helper(key: [u8; 32], pair: (u8, [u8; 4])) {\n"
+        "    seal(key);\n"
+        "}\n"
+        "pub fn production() {}\n"
+    )
+
+    assert test_line_ranges(source) == [(1, 4)]
+    assert [item.name for item in parse_rust_source(source, "src/lib.rs").functions] == ["production"]

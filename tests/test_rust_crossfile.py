@@ -1,3 +1,5 @@
+import time
+
 import pytest
 
 from shorline.models import Evidence, Finding, Location
@@ -1738,3 +1740,258 @@ def test_crate_relative_path_does_not_resolve_into_another_workspace_crate():
     key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
 
     assert index.resolve_call(key, caller_fn.calls[0]) == []
+
+
+def alias_chain_files(links):
+    lines = ['pub mod real;', 'pub mod pin;'] + [f'pub use a{index + 1} as a{index};' for index in range(links)]
+    lines.append(f'pub use real as a{links};')
+    lib = parse_rust_source('\n'.join(lines) + '\n', 'src/lib.rs')
+    real = parse_rust_source(
+        'pub fn seal(payload: &[u8]) {\n'
+        '    crypto_box::ChaChaBox::new(public_key, secret_key).seal(nonce, payload).unwrap();\n'
+        '}\n',
+        'src/real.rs',
+    )
+    caller = parse_rust_source(
+        'pub fn store(payload: &[u8]) {\n'
+        '    crate::a0::seal(payload);\n'
+        '}\n',
+        'src/pin.rs',
+    )
+    observation = CryptoObservation(class_name='Q2', algorithm='x25519', path='src/real.rs', line=2, rule_id='direct')
+    return [lib, real, caller], observation
+
+
+def test_alias_expansion_budget_fails_closed_instead_of_dropping_resolution(monkeypatch):
+    import shorline.rust_crossfile as crossfile
+    from shorline.rust_crossfile import RustCrossfileError
+
+    monkeypatch.setattr(crossfile, "MAX_ALIAS_EXPANSION_STEPS", 16)
+    under_files, observation = alias_chain_files(8)
+    over_files, _ = alias_chain_files(32)
+
+    assert [(item.class_name, item.primary_path()) for item in run_rust_crossfile(under_files, [observation])] == [("Q2", "src/pin.rs")]
+    with pytest.raises(RustCrossfileError, match="alias expansion exceeded"):
+        run_rust_crossfile(over_files, [observation])
+
+
+def test_rust_crossfile_errors_become_operational_errors(tmp_path, monkeypatch):
+    import shorline.scanner as scanner_module
+    from shorline.rust_crossfile import RustCrossfileError
+    from shorline.scanner import OperationalError
+
+    write_wrapper_scan_tree(tmp_path)
+
+    def fail_crossfile(*_args):
+        raise RustCrossfileError("alias expansion exceeded 1024 steps")
+
+    monkeypatch.setattr(scanner_module, "run_rust_crossfile", fail_crossfile)
+
+    with pytest.raises(OperationalError, match="alias expansion exceeded"):
+        scanner_module.scan_target(tmp_path)
+
+
+def freshness_class_names(caller_source):
+    identity = parse_rust_source(
+        'pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n'
+        '    verifying_key.verify(bytes, sig).is_ok()\n'
+        '}\n',
+        'src/identity.rs',
+    )
+    caller = parse_rust_source(caller_source, 'src/gossip.rs')
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+    return [item.class_name for item in run_rust_crossfile([identity, caller], [direct])]
+
+
+def gated_caller(gate, params="envelope: &Envelope, sig: &[u8], now: u64"):
+    return (
+        f'pub fn check({params}) -> bool {{\n'
+        f'{gate}'
+        '    identity::verify(envelope.payload, sig)\n'
+        '}\n'
+    )
+
+
+def test_artifact_freshness_gate_baseline_emits_q7():
+    assert freshness_class_names(gated_caller('    if now > envelope.expires_at {\n        return false;\n    }\n')) == ["Q7"]
+    assert freshness_class_names(gated_caller('    if now > envelope.expires_at || revoked {\n        return false;\n    }\n')) == ["Q7"]
+    assert freshness_class_names(gated_caller('    if now > envelope.expires_at {\n        panic!("expired");\n    }\n')) == ["Q7"]
+    assert freshness_class_names(gated_caller('    if now > envelope.expires_at {\n        log!("panic!(1)");\n    }\n')) == ["Q6"]
+
+
+@pytest.mark.parametrize("gate", [
+    '    if false {\n        if now > envelope.expires_at {\n            return false;\n        }\n    }\n',
+    '    if now > envelope.expires_at {\n        if strict {\n            return false;\n        }\n    }\n',
+    '    if ready {\n    } else if now > envelope.expires_at {\n        return false;\n    }\n',
+    '    let gate = || {\n        if now > envelope.expires_at {\n            return false;\n        }\n        true\n    };\n',
+    '    for _ in 0..0 {\n        if now > envelope.expires_at {\n            return false;\n        }\n    }\n',
+])
+def test_freshness_gate_that_does_not_dominate_verify_remains_q6(gate):
+    assert freshness_class_names(gated_caller(gate)) == ["Q6"]
+
+
+def test_freshness_gate_resolves_bindings_by_statement_order():
+    gate = (
+        '    let expiry = unrelated_expiry;\n'
+        '    if now > expiry {\n'
+        '        return false;\n'
+        '    }\n'
+        '    let expiry = envelope.expires_at;\n'
+    )
+
+    assert freshness_class_names(gated_caller(gate, "envelope: &Envelope, sig: &[u8], now: u64, unrelated_expiry: u64")) == ["Q6"]
+
+
+@pytest.mark.parametrize("gate", [
+    '    if now > expires_at && envelope.max_age > 0 {\n        return false;\n    }\n',
+    '    if now > envelope.expires_at && strict {\n        return false;\n    }\n',
+    '    if now > expires_at || envelope.max_age > 0 {\n        return false;\n    }\n',
+])
+def test_mixed_or_conjoined_freshness_condition_remains_q6(gate):
+    params = "envelope: &Envelope, sig: &[u8], now: u64, expires_at: u64, strict: bool"
+
+    assert freshness_class_names(gated_caller(gate, params)) == ["Q6"]
+
+
+@pytest.mark.parametrize("field", ["exponent", "export", "experience"])
+def test_freshness_vocabulary_matches_name_segments_not_substrings(field):
+    gate = f'    if now > envelope.{field} {{\n        return false;\n    }}\n'
+
+    assert freshness_class_names(gated_caller(gate)) == ["Q6"]
+
+
+def test_rejecting_if_scan_is_linear_in_if_count():
+    from shorline.rust_crossfile import _rejecting_if_conditions
+
+    count = 20000
+    bodies = [
+        "if " * count,
+        "if a { " * count + "}" * count,
+        "if a { return false; } " * count,
+    ]
+    for body in bodies:
+        started = time.perf_counter()
+        _rejecting_if_conditions(body)
+        assert time.perf_counter() - started < 3.0
+
+
+def test_a8_constructor_walk_is_linear_in_assignment_chain():
+    from shorline.rust_crossfile import _unversioned_byte_constructor
+    from shorline.rust_ast import FnDef
+
+    parts = 4000
+    lines = ["    let p0 = payload.to_vec();"]
+    lines.extend(f"    let p{index} = p{index - 1}.clone();" for index in range(1, parts))
+    lines.append(f"    p{parts - 1}")
+    body = "\n" + "\n".join(lines) + "\n"
+    function = FnDef(name="signing_bytes", impl_type=None, path="src/x.rs", line=1, end_line=parts + 2, params=[], body_text=body, calls=[])
+
+    started = time.perf_counter()
+    assert _unversioned_byte_constructor(function) is True
+    assert time.perf_counter() - started < 3.0
+
+
+@pytest.mark.parametrize("reset", [
+    "    let out = payload.to_vec();\n",
+    "    out = payload.to_vec();\n",
+    "    out.clear();\n",
+])
+def test_a8_version_marker_on_replaced_binding_does_not_suppress_finding(reset):
+    source = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    let mut out = Vec::new();\n"
+        "    out.push(FORMAT_VERSION);\n"
+        f"{reset}"
+        "    out.extend_from_slice(payload);\n"
+        "    out\n"
+        "}\n",
+        "src/format.rs",
+    )
+
+    assert [item.class_name for item in run_rust_crossfile([source], [])] == ["A8"]
+
+
+def test_a8_version_marker_written_before_output_still_suppresses_finding():
+    source = parse_rust_source(
+        "pub fn signing_bytes(payload: &[u8]) -> Vec<u8> {\n"
+        "    let mut out = Vec::new();\n"
+        "    out.push(FORMAT_VERSION);\n"
+        "    out.extend_from_slice(payload);\n"
+        "    out\n"
+        "}\n",
+        "src/format.rs",
+    )
+
+    assert run_rust_crossfile([source], []) == []
+
+
+def two_receipt_files(verifier_source):
+    model = parse_rust_source(
+        '#[derive(Serialize)]\n'
+        'pub struct SignedReceipt {\n'
+        '    pub payload: Vec<u8>,\n'
+        '    pub signature: Vec<u8>,\n'
+        '    pub alg: String,\n'
+        '}\n',
+        'src/model.rs',
+    )
+    return [model, parse_rust_source(verifier_source, 'src/verify.rs')]
+
+
+def test_a4_tag_read_from_another_instance_of_signed_type_does_not_suppress():
+    direct = two_receipt_files(
+        'pub fn verify_receipt(msg: &SignedReceipt, other: &SignedReceipt) -> bool {\n'
+        '    let _ = other.alg;\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n'
+    )
+    helper = two_receipt_files(
+        'fn check_tag(receipt: &SignedReceipt) -> bool {\n'
+        '    !receipt.alg.is_empty()\n'
+        '}\n'
+        'pub fn verify_receipt(msg: &SignedReceipt, other: &SignedReceipt) -> bool {\n'
+        '    let _checked = check_tag(other);\n'
+        '    verifying_key.verify(&msg.payload, &msg.signature).is_ok()\n'
+        '}\n'
+    )
+
+    assert any(item.class_name == "A4" for item in run_rust_crossfile(direct, []))
+    assert any(item.class_name == "A4" for item in run_rust_crossfile(helper, []))
+
+
+def test_a4_tag_read_from_signed_instance_through_local_binding_suppresses():
+    files = two_receipt_files(
+        'pub fn verify_receipt(msg: &SignedReceipt, other: &SignedReceipt) -> bool {\n'
+        '    let receipt = msg;\n'
+        '    let _ = receipt.alg;\n'
+        '    let _ = other.payload;\n'
+        '    verifying_key.verify(&receipt.payload, &receipt.signature).is_ok()\n'
+        '}\n'
+    )
+
+    assert not any(item.class_name == "A4" for item in run_rust_crossfile(files, []))
+
+
+def test_block_import_does_not_resolve_call_on_closing_brace_line():
+    encrypt = parse_rust_source('pub fn seal() {}\n', 'src/encrypt.rs')
+    caller = parse_rust_source(
+        'pub fn caller() {\n'
+        '    { use crate::encrypt::seal; seal(); } seal();\n'
+        '}\n',
+        'src/lib.rs',
+    )
+    index = build_symbol_index([encrypt, caller])
+    caller_fn = caller.functions[0]
+    key = (caller_fn.path, caller_fn.line, caller_fn.impl_type or "", caller_fn.name)
+
+    resolved = [bool(index.resolve_call(key, call)) for call in sorted(caller_fn.calls, key=lambda item: item.offset) if call.name == "seal"]
+
+    assert resolved == [True, False]

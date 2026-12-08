@@ -165,6 +165,9 @@ def cfg_test_item_ranges(masked: str, delimiters: dict[int, int] | None = None) 
         scan_end = min(len(masked), cursor + CFG_TEST_SCAN_CAP)
         end = None
         while scan < scan_end:
+            if masked[scan] in "([" and scan in delimiters:
+                scan = delimiters[scan] + 1
+                continue
             if masked[scan] == ";":
                 end = scan
                 break
