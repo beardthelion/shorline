@@ -4,7 +4,7 @@ import os
 import re
 import stat
 import tomllib
-from bisect import bisect_right
+from bisect import bisect_left, bisect_right
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -206,7 +206,17 @@ def _macro_regions(masked: str, delimiters: dict[int, int]) -> list[tuple[int, i
     return _merge_ranges(regions)
 
 
-def _inline_module_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int]) -> list[tuple[int, int, str]]:
+@dataclass(frozen=True)
+class _ModuleRegions:
+    """Inline `mod` bodies sorted by start, with each region's parent index and full relative path."""
+
+    starts: list[int]
+    ends: list[int]
+    parents: list[int]
+    paths: list[str]
+
+
+def _inline_module_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int], path: str) -> _ModuleRegions:
     regions = []
     for match in MOD_RE.finditer(masked):
         if _inside_ranges(match.start(), test_ranges):
@@ -219,22 +229,61 @@ def _inline_module_regions(masked: str, test_ranges: list[tuple[int, int]], deli
         end = _matching_delimiter(masked, cursor, "{", "}", delimiters)
         if end is not None:
             regions.append((cursor, end, match.group(1)))
-    return sorted(regions, key=lambda item: (item[0], item[1]))
+    regions.sort(key=lambda item: (item[0], item[1]))
+    # Brace pairs nest, so one stack sweep gives each region its parent. The
+    # depth cap bounds both the stored path length and the parent walk in
+    # `_module_at`, which would otherwise grow with nesting depth per lookup.
+    parents: list[int] = []
+    paths: list[str] = []
+    stack: list[int] = []
+    for position, (start, _end, name) in enumerate(regions):
+        while stack and regions[stack[-1]][1] <= start:
+            stack.pop()
+        if len(stack) >= MAX_NESTING_DEPTH:
+            raise RustAstError(f"cannot parse Rust file {path}: inline module nesting exceeds {MAX_NESTING_DEPTH}")
+        parent = stack[-1] if stack else -1
+        parents.append(parent)
+        paths.append(name if parent < 0 else f"{paths[parent]}::{name}")
+        stack.append(position)
+    return _ModuleRegions(
+        starts=[start for start, _end, _name in regions],
+        ends=[end for _start, end, _name in regions],
+        parents=parents,
+        paths=paths,
+    )
 
 
-def _module_at(regions: list[tuple[int, int, str]], index: int, base_module: str) -> str:
-    containing = [region for region in regions if region[0] < index < region[1]]
+def _module_at(regions: _ModuleRegions, index: int, base_module: str) -> str:
+    position = bisect_left(regions.starts, index) - 1
+    while position >= 0 and regions.ends[position] <= index:
+        position = regions.parents[position]
     parts = [base_module] if base_module else []
-    parts.extend(name for _start, _end, name in sorted(containing, key=lambda item: item[0]))
+    if position >= 0:
+        parts.append(regions.paths[position])
     return "::".join(parts)
 
 
-def _lexical_scope(masked: str, delimiters: dict[int, int], starts: list[int], index: int) -> tuple[int | None, int | None]:
-    candidates = [(start, end) for start, end in delimiters.items() if masked[start] == "{" and start < index < end]
-    if not candidates:
-        return None, None
-    start, end = min(candidates, key=lambda item: item[1] - item[0])
-    return _line_at(starts, start), _line_at(starts, end)
+def _innermost_braces(masked: str, delimiters: dict[int, int], indices: list[int]) -> dict[int, tuple[int, int]]:
+    """Map each index to the innermost `{...}` pair strictly containing it.
+
+    Brace pairs nest, so a single sweep over sorted pairs and sorted indices
+    keeps the open chain on a stack. Each pair is pushed and popped once.
+    """
+    braces = sorted((start, end) for start, end in delimiters.items() if masked[start] == "{")
+    innermost: dict[int, tuple[int, int]] = {}
+    stack: list[tuple[int, int]] = []
+    cursor = 0
+    for index in sorted(set(indices)):
+        while cursor < len(braces) and braces[cursor][0] < index:
+            while stack and stack[-1][1] <= braces[cursor][0]:
+                stack.pop()
+            stack.append(braces[cursor])
+            cursor += 1
+        while stack and stack[-1][1] <= index:
+            stack.pop()
+        if stack:
+            innermost[index] = stack[-1]
+    return innermost
 
 
 def _derive_list(masked: str, start: int) -> list[str]:
@@ -257,7 +306,7 @@ def _struct_fields(body: str) -> list[str]:
     return fields
 
 
-def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: list[tuple[int, int, str]], base_module: str) -> list[StructDef]:
+def _parse_structs(masked: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str) -> list[StructDef]:
     structs = []
     for match in STRUCT_RE.finditer(masked):
         if _inside_ranges(match.start(), test_ranges):
@@ -446,7 +495,7 @@ def _extract_calls(body: str, path: str, starts: list[int], offset: int, exclude
     return calls
 
 
-def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int], module_regions: list[tuple[int, int, str]], base_module: str) -> list[FnDef]:
+def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str) -> list[FnDef]:
     functions = []
     active_function_ends = []
     for match in FN_RE.finditer(masked):
@@ -574,15 +623,16 @@ def _use_tree_entries(masked: str, start: int, end: int, delimiters: dict[int, i
     return [(alias, target, alias_index)]
 
 
-def _parse_use_bindings(masked: str, pattern: re.Pattern[str], path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: list[tuple[int, int, str]], base_module: str) -> list[UseBinding]:
+def _parse_use_bindings(masked: str, pattern: re.Pattern[str], path: str, starts: list[int], test_ranges: list[tuple[int, int]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str) -> list[UseBinding]:
     bindings = []
-    for match in pattern.finditer(masked):
-        if _inside_ranges(match.start(), test_ranges):
-            continue
+    matches = [match for match in pattern.finditer(masked) if not _inside_ranges(match.start(), test_ranges)]
+    scopes = _innermost_braces(masked, delimiters, [match.start() for match in matches])
+    for match in matches:
         end = masked.find(";", match.end())
         if end == -1:
             continue
-        scope_start, scope_end = _lexical_scope(masked, delimiters, starts, match.start())
+        scope = scopes.get(match.start())
+        scope_start, scope_end = (None, None) if scope is None else (_line_at(starts, scope[0]), _line_at(starts, scope[1]))
         module = _module_at(module_regions, match.start(), base_module)
         for alias, target, index in _use_tree_entries(masked, match.end(), end, delimiters):
             bindings.append(UseBinding(
@@ -606,7 +656,7 @@ def parse_rust_source(text: str, path: str) -> RustFile:
     test_ranges = cfg_test_item_ranges(masked, delimiters)
     excluded_ranges = _merge_ranges(test_ranges + _macro_regions(masked, delimiters))
     impl_regions = _impl_regions(masked, excluded_ranges, delimiters)
-    module_regions = _inline_module_regions(masked, excluded_ranges, delimiters)
+    module_regions = _inline_module_regions(masked, excluded_ranges, delimiters, path)
     base_module = module_path_for_file(path)
     return RustFile(
         path=path,

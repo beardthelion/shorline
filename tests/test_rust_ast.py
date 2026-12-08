@@ -1,9 +1,10 @@
 import os
+import time
 from pathlib import Path
 
 import pytest
 
-from shorline.rust_ast import SIZE_CAP_BYTES, RustAstError, parse_rust_source, scan_rust_tree
+from shorline.rust_ast import MAX_NESTING_DEPTH, SIZE_CAP_BYTES, RustAstError, parse_rust_source, scan_rust_tree
 
 
 def test_lexer_ignores_comments_strings_raw_strings_and_char_literals():
@@ -369,3 +370,48 @@ def test_macro_definitions_and_invocations_do_not_create_concrete_items():
     assert parsed.structs == []
     assert [(item.alias, item.target) for item in parsed.imports] == [("path", "real::path")]
     assert [call.call_path for call in parsed.functions[0].calls] == ["real::path"]
+
+
+def test_many_block_scoped_uses_parse_without_quadratic_scope_lookup():
+    count = 20_000
+    source = "".join(f"fn f{index}() {{\n    use a::b{index};\n}}\n" for index in range(count))
+
+    started = time.perf_counter()
+    parsed = parse_rust_source(source, "src/lib.rs")
+    elapsed = time.perf_counter() - started
+
+    assert len(parsed.imports) == count
+    last = parsed.imports[-1]
+    assert (last.alias, last.scope_start_line, last.scope_end_line) == (f"b{count - 1}", 3 * count - 2, 3 * count)
+    assert elapsed < 10, f"parsing {count} block-scoped imports took {elapsed:.1f}s"
+
+
+def test_many_inline_modules_parse_without_quadratic_module_lookup():
+    count = 20_000
+    source = "".join(f"mod m{index} {{ fn f{index}() {{}} }}\n" for index in range(count))
+
+    started = time.perf_counter()
+    parsed = parse_rust_source(source, "src/lib.rs")
+    elapsed = time.perf_counter() - started
+
+    assert len(parsed.functions) == count
+    assert parsed.functions[-1].module == f"m{count - 1}"
+    assert elapsed < 10, f"parsing {count} inline modules took {elapsed:.1f}s"
+
+
+def test_inline_module_nesting_within_cap_keeps_full_module_path():
+    depth = MAX_NESTING_DEPTH
+    source = "".join(f"mod m{index} {{\nfn f{index}() {{}}\n" for index in range(depth)) + "}\n" * depth
+
+    parsed = parse_rust_source(source, "src/lib.rs")
+
+    assert parsed.functions[-1].module == "::".join(f"m{index}" for index in range(depth))
+    assert parsed.functions[0].module == "m0"
+
+
+def test_inline_module_nesting_beyond_cap_fails_closed():
+    depth = MAX_NESTING_DEPTH + 1
+    source = "".join(f"mod m{index} {{\nfn f{index}() {{}}\n" for index in range(depth)) + "}\n" * depth
+
+    with pytest.raises(RustAstError, match="inline module nesting"):
+        parse_rust_source(source, "src/lib.rs")
