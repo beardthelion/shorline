@@ -109,6 +109,25 @@ After manual review, no medium or high-confidence false positives remain in the 
 4. The envelope key-wrap algorithm is implicit even though the body cipher has an `alg` field. The current A4 rule is signed-structure oriented and does not model that encryption-format distinction.
 5. The ANS-104 severity is high under the declared 20-year lifetime. The manual review's medium rating was judgment-based; the scanner follows the declared policy consistently.
 
+## Phase 2c cross-file re-scan
+
+Date: 2026-12-07. Scanner: shorline 0.3.0 plus the Phase 2c cross-file Rust pass. Target: a local `twigpine-node` checkout at `348d24bf1bc5609f685599dff79847b07056b9f8` (a later commit than the report above, with a locally modified `Cargo.lock`), scanned read-only with `--include-info` and no policy file. The same command run with the 0.3.0 scanner gave the baseline.
+
+| | 0.3.0 | Phase 2c |
+|---|---|---|
+| Findings | 98 | 143 |
+| Gating findings | 3 | 6 |
+
+The pass added 45 findings: 32 Q6 verify-wrapper findings at medium confidence, 9 A8 findings at low confidence and info severity, 3 Q2 wrapper findings, and 1 A4. Only the three Q2 findings gate.
+
+Status of the misses listed above:
+
+1. A8 is now reported, for example at `crates/twigpine-core/src/cert.rs:109` and `crates/twigpine-node/src/p2p/mod.rs:416`. Closed.
+2. `encrypted_pin.rs` now has a Q2 at `crates/twigpine-node/src/encrypted_pin.rs:267`. Q2 also propagates to the two callers of `encrypt_and_pin` (`api/repos.rs:2179` and `reconciliation.rs:1813`), which manual review confirms. Closed.
+3. Still open. `ingest_ref_update` calls `verify_ref_update` (`p2p/mod.rs:1297`) before it calls the `check_freshness` helper (`p2p/mod.rs:1372`), and the comparison itself lives in that helper. The cross-file pass grants Q7 only when the function that calls the verify wrapper enforces an artifact-bound freshness gate before verification, so the path is reported as Q6 at `p2p/mod.rs:521`. This is an accepted static-analysis limit. Reaching Q7 here would need caller-hop, helper-mediated and post-verification freshness reasoning, and a false Q7 would suppress a real Q6.
+
+Manual review covered the three Q2 findings and the A4 on `Attestation` (`crates/twigpine-attest/src/attestation.rs:34`), which has no algorithm field. The 32 Q6 and 9 A8 findings were not reviewed one by one.
+
 ## Rule and implementation fixes made during validation
 
 - Dependency evidence attachment now iterates over a snapshot. Appending evidence while iterating the same list previously caused unbounded memory growth on the real scan.
