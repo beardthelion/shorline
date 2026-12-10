@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "shorline"
-version = "0.3.0"
+version = "0.4.0"
 description = "Static cryptographic inventory and quantum-migration classifier for Rust, Go, JavaScript, TypeScript, and Python source trees"
 readme = "README.md"
 requires-python = ">=3.11"
