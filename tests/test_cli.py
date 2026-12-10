@@ -1,8 +1,16 @@
 import json
 import sys
+from pathlib import Path
 
 from shorline.cli import main
-from tests.test_corpus import write_case
+
+
+def write_case(root: Path, name: str, source: str, labels: str) -> Path:
+    case = root / name
+    (case / "src").mkdir(parents=True)
+    (case / "src" / "lib.rs").write_text(source, encoding="utf-8")
+    (case / "labels.toml").write_text(labels, encoding="utf-8")
+    return case
 
 
 def test_empty_scan_returns_native_json(tmp_path, capsys):
