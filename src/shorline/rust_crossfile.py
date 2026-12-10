@@ -31,9 +31,22 @@ SIGN_INPUT_USE_RE = re.compile(
     re.DOTALL,
 )
 ASSIGNMENT_RE = re.compile(r"\blet\s+(?:mut\s+)?(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;]+)?=")
+ERROR_ADAPTER_RE = re.compile(r"\.\s*(?:map_err|ok_or_else|ok_or|with_context|context)\s*\(")
+KEY_EXPRESSION_RE = re.compile(r"\b(?:SigningKey|VerifyingKey|Keypair|KeyPair|PublicKey|SecretKey|PrivateKey)\b|\.\s*to_seed\s*\(")
+BYTE_BUILD_RE = re.compile(
+    r"\b(?:format|concat|vec)!\s*[(\[{]"
+    r"|\.\s*(?:extend_from_slice|extend|push_str|push|append|concat|join|to_vec|into_bytes|copy_from_slice|encode)\s*\("
+    r"|\bserde_json::to_vec\s*\("
+    r"|\bserde_json::to_string\s*\("
+    r"|\bbincode::serialize\s*\("
+    r"|\bVec::new\s*\("
+    r"|\bVec::with_capacity\s*\("
+    r"|\bString::new\s*\("
+    r"|\bString::with_capacity\s*\("
+)
 BINDING_RE = re.compile(r"(?P<let>\blet\s+(?:mut\s+)?)?(?<![A-Za-z0-9_.:])(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*(?::[^=;{}]+)?=(?![=>])")
 MUTATION_RE = re.compile(
-    r"(?<![A-Za-z0-9_.:])(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<method>extend_from_slice|extend|push|append|insert|clear)\s*\("
+    r"(?<![A-Za-z0-9_.:])(?P<var>[A-Za-z_][A-Za-z0-9_]*)\s*\.\s*(?P<method>extend_from_slice|extend|push_str|push|append|insert|copy_from_slice|clear)\s*\("
 )
 MAX_ALIAS_EXPANSION_STEPS = 1024
 
@@ -1306,11 +1319,30 @@ def _output_expression_spans(body: str) -> list[tuple[int, int]]:
     return spans
 
 
-def _expression_identifiers(text: str) -> list[str]:
+def _expression_identifiers(text: str, include_call_arguments: bool = True) -> list[str]:
     ignored = CONTROL_WORDS | {"vec", "Vec", "Some", "None", "Ok", "Err", "self"}
+    masked = _mask_rust(text)
+    transparent_constructor = re.match(
+        r"\s*(?:Ok|Some|[A-Z][A-Za-z0-9_]*(?:::[A-Za-z_][A-Za-z0-9_]*)*)\s*\(",
+        masked,
+    )
+    visible_text = masked
+    if not include_call_arguments and not transparent_constructor:
+        visible = []
+        depth = 0
+        for char in masked:
+            if char in "([{" :
+                depth += 1
+                visible.append(" ")
+            elif char in ")]}":
+                depth = max(0, depth - 1)
+                visible.append(" ")
+            else:
+                visible.append(char if depth == 0 else " ")
+        visible_text = "".join(visible)
     return [
         token
-        for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", _mask_rust(text))
+        for token in re.findall(r"\b[A-Za-z_][A-Za-z0-9_]*\b", visible_text)
         if token not in ignored
     ]
 
@@ -1332,9 +1364,12 @@ def _construction_marker_present(body: str, marker_present: Callable[[str], bool
             variable, offset = queue.popleft()
             for binding in bindings.contributions(variable, offset):
                 segment_expression = body[binding.value_start:binding.value_end]
-                if marker_present(segment_expression):
+                marker_expression = segment_expression
+                if binding.kind == "mutate":
+                    marker_expression = body[binding.start + len(binding.variable):binding.value_end]
+                if marker_present(marker_expression):
                     return True
-                queue.extend((name, binding.start) for name in _expression_identifiers(segment_expression))
+                queue.extend((name, binding.start) for name in _expression_identifiers(segment_expression, include_call_arguments=False))
     return False
 
 
@@ -1358,12 +1393,25 @@ def _byte_like_variable(name: str) -> bool:
 def _key_or_signature_variable(name: str) -> bool:
     lowered = name.lower()
     parts = {part for part in lowered.replace("-", "_").split("_") if part}
-    return bool(parts & {"key", "vk", "sig", "signature", "pubkey"})
+    return bool(parts & {"key", "vk", "sig", "signature", "pubkey", "kp", "keypair"})
 
 
-def _first_call_argument(args: str) -> str:
-    parts = _split_top_level(args)
-    return parts[0] if parts else args
+def _sign_use_arguments(masked: str, use: re.Match[str], delimiters: dict[int, int]) -> str:
+    args = use.group("args")
+    opening = use.start("args") - 1
+    if opening < 0 or masked[opening] != "(":
+        return args
+    closing = delimiters.get(opening)
+    if closing is None:
+        return args
+    return masked[opening + 1:closing]
+
+
+def _first_non_key_argument(args: str) -> str:
+    for part in _split_top_level(args):
+        if not KEY_EXPRESSION_RE.search(part):
+            return part
+    return ""
 
 
 def _call_expression_in_text(call: CallSite, text: str) -> bool:
@@ -1372,6 +1420,24 @@ def _call_expression_in_text(call: CallSite, text: str) -> bool:
     if call.call_path:
         candidates.add(re.sub(r"\s+", "", call.call_path))
     return any(candidate and candidate in compact for candidate in candidates)
+
+
+def _error_adapter_spans(masked: str) -> list[tuple[int, int]]:
+    delimiters = _delimiter_pairs(masked)
+    spans = []
+    for match in ERROR_ADAPTER_RE.finditer(masked):
+        opening = match.end() - 1
+        closing = delimiters.get(opening)
+        if closing is not None:
+            spans.append((opening + 1, closing))
+    return spans
+
+
+def _error_adapter_args_blanked(body: str) -> str:
+    blanked = list(body)
+    for start, end in _error_adapter_spans(_mask_rust(body)):
+        blanked[start:end] = [" "] * (end - start)
+    return "".join(blanked)
 
 
 def _constructor_calls_on_line(
@@ -1384,8 +1450,11 @@ def _constructor_calls_on_line(
     function = index.function(caller)
     resolved = []
     last_line = line if end_line is None else end_line
+    error_adapter_spans = _error_adapter_spans(_masked_body(function))
     for call in sorted(function.calls, key=lambda item: (item.line, item.call_path or item.name)):
         if call.line < line or call.line > last_line or _is_sign_input_use_name(call.name):
+            continue
+        if any(start <= call.offset < end for start, end in error_adapter_spans):
             continue
         if required_text is not None and not _call_expression_in_text(call, required_text):
             continue
@@ -1398,6 +1467,7 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
     for caller in sorted(index._functions):
         function = index.function(caller)
         masked = _masked_body(function)
+        delimiters = _delimiter_pairs(masked)
         sign_uses = tuple(SIGN_INPUT_USE_RE.finditer(masked))
         assignments = tuple(ASSIGNMENT_RE.finditer(masked))
         for assignment in assignments:
@@ -1407,10 +1477,14 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
             assignment_line = _body_line(function, assignment.start())
             assignment_end = masked.find(";", assignment.end())
             assignment_end_line = _body_line(function, assignment_end) if assignment_end != -1 else assignment_line
-            variable_re = re.compile(rf"\b{re.escape(variable)}\b")
+            variable_re = re.compile(rf"(?<![A-Za-z0-9_.])(?<!::){re.escape(variable)}\b")
             for use in sign_uses:
-                args = use.group("args")
-                if use.start() <= assignment.end() or not variable_re.search(args):
+                args = _sign_use_arguments(masked, use, delimiters)
+                if use.start() <= assignment.end():
+                    continue
+                argument_parts = _split_top_level(args)
+                non_key_argument_parts = [part for part in argument_parts if not KEY_EXPRESSION_RE.search(part)]
+                if not any(variable_re.search(part) for part in non_key_argument_parts):
                     continue
                 shadowed = any(
                     other is not assignment
@@ -1420,7 +1494,8 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
                 )
                 if shadowed:
                     continue
-                variable_in_first_argument = variable_re.search(_first_call_argument(args)) is not None
+                first_non_key_argument = non_key_argument_parts[0] if non_key_argument_parts else ""
+                variable_in_first_argument = variable_re.search(first_non_key_argument) is not None
                 use_line = _body_line(function, use.start())
                 constructors = _constructor_calls_on_line(index, caller, assignment_line, end_line=assignment_end_line)
                 for constructor in constructors:
@@ -1431,7 +1506,8 @@ def _byte_flows(index: RustSymbolIndex) -> list[_ByteFlow]:
             use_line = _body_line(function, use.start())
             use_end = masked.find(";", use.end())
             use_end_line = _body_line(function, use_end) if use_end != -1 else _body_line(function, len(masked))
-            first_argument = _first_call_argument(use.group("args"))
+            args = _sign_use_arguments(masked, use, delimiters)
+            first_argument = _first_non_key_argument(args)
             constructors = _constructor_calls_on_line(index, caller, use_line, first_argument, use_end_line)
             for constructor in constructors:
                 if constructor != caller:
@@ -1497,8 +1573,16 @@ def _resolve_a8_findings(index: RustSymbolIndex, observations: list[CryptoObserv
         if not _unversioned_byte_constructor(function):
             continue
         flows = sorted(flows_by_constructor.get(constructor, []), key=lambda item: (index.function(item.caller).path, item.line))
-        if not _named_signing_input_constructor(function) and not flows:
+        named_constructor = _named_signing_input_constructor(function)
+        if not named_constructor and not flows:
             continue
+        if not named_constructor:
+            body_with_error_adapter_args_blanked = _error_adapter_args_blanked(function.body_text)
+            if not _construction_marker_present(
+                body_with_error_adapter_args_blanked,
+                lambda text: BYTE_BUILD_RE.search(text) is not None,
+            ):
+                continue
         if ("A8", function.path, function.line) in direct_keys:
             continue
         findings.append(_a8_finding(index, constructor, flows[0] if flows else None))

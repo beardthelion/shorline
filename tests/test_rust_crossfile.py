@@ -881,6 +881,276 @@ def test_a8_multiline_assignment_and_direct_sign_flows_are_reported():
     assert len(run_rust_crossfile([format_rs, direct], [])) == 1
 
 
+def test_a8_error_adapter_closure_calls_are_not_byte_constructors():
+    err = parse_rust_source(
+        'fn bad_request(msg: String) -> Error {\n'
+        '    Error::Bad(format!("bad: {}", msg))\n'
+        '}\n',
+        'src/err.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(sig: &[u8]) -> Result<(), Error> {\n'
+        '    let manifest_bytes = load_manifest().ok_or_else(|| err::bad_request(String::new()))?;\n'
+        '    verify(&manifest_bytes, sig)\n'
+        '}\n',
+        'src/check.rs',
+    )
+    check_function = check.functions[0]
+    adapter_call = next(call for call in check_function.calls if call.name == "bad_request")
+
+    assert check_function.body_text[adapter_call.offset:].startswith("err::bad_request")
+    assert not any(f.class_name == "A8" for f in run_rust_crossfile([err, check], []))
+
+
+def test_a8_constructor_outside_error_adapter_still_flows():
+    err = parse_rust_source(
+        'fn bad_request(msg: String) -> Error {\n'
+        '    Error::Bad(format!("bad: {}", msg))\n'
+        '}\n',
+        'src/err.rs',
+    )
+    codec = parse_rust_source(
+        'pub fn make(raw: &[u8]) -> Vec<u8> {\n'
+        '    let mut out = Vec::new();\n'
+        '    out.extend_from_slice(raw);\n'
+        '    out\n'
+        '}\n',
+        'src/codec.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(raw: &[u8], sig: &[u8]) -> Result<(), Error> {\n'
+        '    let manifest_bytes = codec::make(raw).map_err(|e| err::bad_request(e))?;\n'
+        '    verify(&manifest_bytes, sig)\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    findings = [f for f in run_rust_crossfile([err, codec, check], []) if f.class_name == "A8"]
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "src/codec.rs"
+
+
+def test_a8_field_access_does_not_match_local_binding():
+    codec = parse_rust_source(
+        'pub fn make(raw: &[u8]) -> Vec<u8> {\n'
+        '    let mut out = Vec::new();\n'
+        '    out.extend_from_slice(raw);\n'
+        '    out\n'
+        '}\n',
+        'src/codec.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(envelope: &Envelope, raw: &[u8], key: &Key, sig: &[u8]) {\n'
+        '    let payload = codec::make(raw);\n'
+        '    verify(&key, &envelope.payload, sig);\n'
+        '    log(&payload);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    assert not any(f.class_name == "A8" for f in run_rust_crossfile([codec, check], []))
+
+
+def test_a8_local_binding_in_verify_still_flows():
+    codec = parse_rust_source(
+        'pub fn make(raw: &[u8]) -> Vec<u8> {\n'
+        '    let mut out = Vec::new();\n'
+        '    out.extend_from_slice(raw);\n'
+        '    out\n'
+        '}\n',
+        'src/codec.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(envelope: &Envelope, raw: &[u8], key: &Key, sig: &[u8]) {\n'
+        '    let payload = codec::make(raw);\n'
+        '    verify(&key, &payload, sig);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    findings = [f for f in run_rust_crossfile([codec, check], []) if f.class_name == "A8"]
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "src/codec.rs"
+
+
+def test_a8_keypair_loader_in_key_argument_is_not_a_byte_constructor():
+    kp = parse_rust_source(
+        'pub fn load_keypair() -> Keypair {\n'
+        '    let pem = read(format!("{}/key", dir));\n'
+        '    Keypair::from_pem(&pem)\n'
+        '}\n',
+        'src/id.rs',
+    )
+    publish = parse_rust_source(
+        'pub fn publish(manifest_bytes: &[u8]) {\n'
+        '    let kp = id::load_keypair();\n'
+        '    sign(\n'
+        '        &SigningKey::from_bytes(&kp.to_seed()),\n'
+        '        manifest_bytes,\n'
+        '    );\n'
+        '}\n',
+        'src/pub.rs',
+    )
+
+    assert not any(f.class_name == "A8" for f in run_rust_crossfile([kp, publish], []))
+
+
+def test_a8_non_key_first_argument_still_flows():
+    codec = parse_rust_source(
+        'pub fn make(raw: &[u8]) -> Vec<u8> {\n'
+        '    let mut out = Vec::new();\n'
+        '    out.extend_from_slice(raw);\n'
+        '    out\n'
+        '}\n',
+        'src/codec.rs',
+    )
+    publish = parse_rust_source(
+        'pub fn publish(raw: &[u8], manifest_bytes: &[u8]) {\n'
+        '    let signer_material = codec::make(raw);\n'
+        '    sign(\n'
+        '        &signer_material,\n'
+        '        manifest_bytes,\n'
+        '    );\n'
+        '}\n',
+        'src/pub.rs',
+    )
+
+    findings = [f for f in run_rust_crossfile([codec, publish], []) if f.class_name == "A8"]
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "src/codec.rs"
+
+
+def test_a8_read_only_helper_is_not_a_byte_constructor():
+    rd = parse_rust_source(
+        'pub fn read_body(resp: Response) -> Result<Vec<u8>> {\n'
+        '    let raw = read_capped(resp);\n'
+        '    Ok(raw.bytes)\n'
+        '}\n',
+        'src/io.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(resp: Response) {\n'
+        '    let bytes = io::read_body(resp)?;\n'
+        '    verify_manifest(&bytes);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    assert not any(f.class_name == "A8" for f in run_rust_crossfile([rd, check], []))
+
+
+def test_a8_extend_mutation_counts_as_byte_building():
+    constructor = parse_rust_source(
+        'pub fn extend_payload(header: &[u8], payload: &[u8]) -> Vec<u8> {\n'
+        '    let mut out = Vec::from(header);\n'
+        '    out.extend_from_slice(payload);\n'
+        '    out\n'
+        '}\n',
+        'src/format.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(header: &[u8], payload: &[u8]) {\n'
+        '    let bytes = format::extend_payload(header, payload);\n'
+        '    verify(&bytes);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    findings = [f for f in run_rust_crossfile([constructor, check], []) if f.class_name == "A8"]
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "src/format.rs"
+
+
+def test_a8_copy_from_slice_preserves_byte_building_flow():
+    constructor = parse_rust_source(
+        'pub fn deep_hash(data: &[u8]) -> [u8; 48] {\n'
+        '    let fields = vec![data.to_vec()];\n'
+        '    let mut out = [0u8; 48];\n'
+        '    out.copy_from_slice(&hash_chunks(&fields));\n'
+        '    out\n'
+        '}\n',
+        'src/hash.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(data: &[u8]) {\n'
+        '    let bytes = hash::deep_hash(data);\n'
+        '    verify(&bytes);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    findings = [f for f in run_rust_crossfile([constructor, check], []) if f.class_name == "A8"]
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "src/hash.rs"
+
+
+def test_a8_byte_building_inside_error_adapter_does_not_count():
+    blob = parse_rust_source(
+        'pub fn read_blob(meta: &str) -> Result<Vec<u8>> {\n'
+        '    let sha = meta.split(\' \').nth(1).with_context(|| format!("x"))?;\n'
+        '    Ok(git(sha)?.stdout)\n'
+        '}\n',
+        'src/git.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(meta: &str) {\n'
+        '    let bytes = git::read_blob(meta)?;\n'
+        '    verify_manifest(&bytes);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    assert not any(f.class_name == "A8" for f in run_rust_crossfile([blob, check], []))
+
+
+def test_a8_format_in_read_command_arguments_does_not_count():
+    helper = parse_rust_source(
+        'pub fn git_show(commit: &str) -> Result<Vec<u8>> {\n'
+        '    let spec = format!("{commit}:manifest");\n'
+        '    let out = run_git(spec)?;\n'
+        '    Ok(out.stdout)\n'
+        '}\n',
+        'src/git.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(commit: &str) {\n'
+        '    let bytes = git::git_show(commit)?;\n'
+        '    verify_manifest(&bytes);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    assert not any(f.class_name == "A8" for f in run_rust_crossfile([helper, check], []))
+
+
+def test_a8_byte_builder_returned_in_ok_still_counts():
+    constructor = parse_rust_source(
+        'pub fn make(raw: &[u8]) -> Result<Vec<u8>> {\n'
+        '    let mut out = Vec::new();\n'
+        '    out.extend_from_slice(raw);\n'
+        '    Ok(out)\n'
+        '}\n',
+        'src/codec.rs',
+    )
+    check = parse_rust_source(
+        'pub fn check(raw: &[u8]) {\n'
+        '    let bytes = codec::make(raw)?;\n'
+        '    verify(&bytes);\n'
+        '}\n',
+        'src/check.rs',
+    )
+
+    findings = [f for f in run_rust_crossfile([constructor, check], []) if f.class_name == "A8"]
+
+    assert len(findings) == 1
+    assert findings[0].primary_path() == "src/codec.rs"
+
+
 def test_crossfile_wrapper_and_agility_findings_have_deterministic_order():
     wrapper_files, observation = q2_workspace()
     agility_files = signed_struct_files(
