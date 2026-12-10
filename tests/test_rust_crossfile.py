@@ -1,10 +1,12 @@
+import random
 import time
+from dataclasses import replace
 
 import pytest
 
 from shorline.models import Evidence, Finding, Location
 from shorline.rust_ast import parse_rust_source, scan_rust_tree
-from shorline.rust_crossfile import CryptoObservation, build_symbol_index, run_rust_crossfile
+from shorline.rust_crossfile import CryptoObservation, _seed_keys, build_symbol_index, run_rust_crossfile
 
 
 def direct_finding(rule_id, class_name, algorithm, path, line, function="key-establishment", severity="high"):
@@ -2023,3 +2025,77 @@ def test_plain_call_falls_back_to_unique_suffix_match_only():
     resolved = {call.call_path: [index.symbol(item).full_path for item in index.resolve_call(key, call)] for call in caller_fn.calls}
 
     assert resolved == {"seal": ["crypto::encrypt::seal"], "open": [], "thing::seal": []}
+
+
+def _reference_seed_keys(index, observations):
+    seeds = []
+    for observation in observations:
+        if observation.class_name not in {"Q2", "Q6", "Q7"} or ".crossfile" in observation.rule_id:
+            continue
+        containing = []
+        for key, function in index._functions.items():
+            if function.path == observation.path and function.line <= observation.line <= function.end_line:
+                containing.append((function.end_line - function.line, -function.line, key))
+        if containing:
+            seeds.append((sorted(containing)[0][2], observation))
+    return sorted(seeds, key=lambda item: (item[1].path, item[1].line, item[1].class_name, item[1].algorithm, item[0]))
+
+
+def test_seed_keys_is_linear_in_functions_and_observations():
+    count = 12000
+    source = "".join(f"pub fn f{i}() {{\n    x();\n}}\n" for i in range(count))
+    parsed = parse_rust_source(source, "src/a.rs")
+    index = build_symbol_index([parsed])
+    observations = [
+        CryptoObservation(rule_id="shl.rust.q6.x", class_name="Q6", algorithm="ed25519", path="src/a.rs", line=3 * i + 2)
+        for i in range(count)
+    ]
+
+    started = time.perf_counter()
+    result = _seed_keys(index, observations)
+    elapsed = time.perf_counter() - started
+
+    assert elapsed < 2.0
+    assert len(result) == count
+    assert [key[3] for key, _observation in result] == [f"f{i}" for i in range(count)]
+
+
+def test_seed_keys_matches_reference_on_random_nested_functions():
+    rng = random.Random(230401)
+    for round_index in range(300):
+        pieces = []
+        cursor = 1
+        positions = []
+        for item in range(12):
+            depth = rng.randint(0, 2)
+            opens = []
+            for level in range(depth + 1):
+                opens.append(f"pub fn f{item}_{level}() {{\n")
+                positions.append((len(pieces) + len(opens), item, level))
+            pieces.extend(opens)
+            pieces.append("    x();\n")
+            pieces.extend("}\n" for _ in range(depth + 1))
+        source = "".join(pieces)
+        parsed = parse_rust_source(source, "src/a.rs")
+        index = build_symbol_index([parsed])
+        lines = range(1, source.count("\n") + 2)
+        observations = []
+        for line in rng.sample(list(lines), min(20, len(lines))):
+            observations.append(CryptoObservation(rule_id="direct", class_name=rng.choice(["Q2", "Q6", "A4"]), algorithm="ed25519", path="src/a.rs", line=line))
+            observations.append(CryptoObservation(rule_id="x.crossfile", class_name="Q6", algorithm="ed25519", path="src/a.rs", line=line))
+        assert _seed_keys(index, observations) == _reference_seed_keys(index, observations)
+
+
+def test_seed_keys_falls_back_on_crossing_ranges():
+    first = parse_rust_source("pub fn a() {\n    x();\n}\n", "src/a.rs")
+    second = parse_rust_source("pub fn b() {\n    x();\n}\n", "src/a.rs")
+    index = build_symbol_index([first, second])
+    keys = sorted(index._functions)
+    index._functions[keys[0]] = replace(index._functions[keys[0]], line=1, end_line=10)
+    index._functions[keys[1]] = replace(index._functions[keys[1]], line=5, end_line=15)
+    observations = [
+        CryptoObservation(rule_id="direct", class_name="Q6", algorithm="ed25519", path="src/a.rs", line=line)
+        for line in (3, 7, 12)
+    ]
+
+    assert _seed_keys(index, observations) == _reference_seed_keys(index, observations)

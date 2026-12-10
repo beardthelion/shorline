@@ -811,16 +811,65 @@ def _observations(items: Iterable[object]) -> list[CryptoObservation]:
 
 
 def _seed_keys(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[tuple[_FunctionKey, CryptoObservation]]:
-    seeds = []
+    def reference(path: str, path_observations: list[CryptoObservation]) -> list[tuple[_FunctionKey, CryptoObservation]]:
+        found = []
+        functions = by_path.get(path, [])
+        for observation in path_observations:
+            containing = [
+                (end_line - line, -line, key)
+                for line, end_line, key in functions
+                if line <= observation.line <= end_line
+            ]
+            if containing:
+                found.append((sorted(containing)[0][2], observation))
+        return found
+
+    by_path: dict[str, list[tuple[int, int, _FunctionKey]]] = {}
+    for key, function in index._functions.items():
+        by_path.setdefault(function.path, []).append((function.line, function.end_line, key))
+    observations_by_path: dict[str, list[CryptoObservation]] = {}
     for observation in observations:
         if observation.class_name not in PROPAGATED_CLASSES or ".crossfile" in observation.rule_id:
             continue
-        containing = []
-        for key, function in index._functions.items():
-            if function.path == observation.path and function.line <= observation.line <= function.end_line:
-                containing.append((function.end_line - function.line, -function.line, key))
-        if containing:
-            seeds.append((sorted(containing)[0][2], observation))
+        observations_by_path.setdefault(observation.path, []).append(observation)
+
+    seeds = []
+    for path, path_observations in observations_by_path.items():
+        functions = sorted(by_path.get(path, []), key=lambda item: (item[0], -item[1], item[2]))
+        ordered_observations = sorted(path_observations, key=lambda item: item.line)
+        crossing = False
+        stack: list[tuple[int, int, _FunctionKey]] = []
+        next_function = 0
+        fallback = False
+        for observation in ordered_observations:
+            while next_function < len(functions) and functions[next_function][0] <= observation.line:
+                line, end_line, key = functions[next_function]
+                while stack and stack[-1][1] < line:
+                    stack.pop()
+                if stack and line < stack[-1][1] and end_line > stack[-1][1]:
+                    crossing = True
+                stack.append((line, end_line, key))
+                next_function += 1
+            while stack and stack[-1][1] < observation.line:
+                stack.pop()
+            if crossing:
+                fallback = True
+                break
+            best = None
+            best_span = None
+            for line, end_line, key in reversed(stack):
+                span = end_line - line
+                if best_span is not None and span > best_span:
+                    break
+                candidate = (span, -line, key)
+                if best is None or candidate < best:
+                    best = candidate
+                    best_span = span
+            if best is not None:
+                seeds.append((best[2], observation))
+        if fallback:
+            seeds = [item for item in seeds if item[1].path != path]
+            seeds.extend(reference(path, path_observations))
     return sorted(seeds, key=lambda item: (item[1].path, item[1].line, item[1].class_name, item[1].algorithm, item[0]))
 
 
