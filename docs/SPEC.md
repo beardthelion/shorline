@@ -124,7 +124,7 @@ SHL-6.7 A6, single-signature container. A signed structure that can hold exactly
 
 SHL-6.8 A7, provider or feature pinned classical. A manifest feature or provider installation that selects a crypto backend with no hybrid or post-quantum key exchange (for example a TLS client feature set that resolves to the ring provider), where an alternative exists. Detected from `Cargo.toml` features, `Cargo.lock` package presence and explicit provider install calls.
 
-SHL-6.9 A8, no version in signed bytes. The byte string that is signed carries no format version or domain-separation prefix, so a second format cannot be added without ambiguity. Detection is heuristic and is reported at low confidence.
+SHL-6.9 A8, no version in signed bytes. The byte string that is signed carries no format version or domain-separation prefix, so a second format cannot be added without ambiguity. Detection is heuristic and is reported at low confidence. Calls inside error-mapping adapters (`map_err`, `ok_or`, `ok_or_else`, `context`, `with_context`) are not treated as building the signed bytes. A helper not named as a signing-input constructor counts only when its returned value is built (formatted, concatenated, extended or serialized), not merely read. Arguments holding a key or keypair are not treated as signed bytes. A version carried in a serialized struct field or in a constant defined elsewhere is not seen.
 
 ## SHL-7 Detection sources
 
@@ -241,7 +241,7 @@ SHL-16.1 The corpus is a directory of small instances, each a synthetic or minim
 
 SHL-16.2 Labels list expected findings by (class, agility, algorithm, file, line range) and expected absences. Each instance has positive cases, negative cases (look-alikes that must not fire: a test-only use, a comment, an unrelated `len() == 64`) and the same pattern after the fix where one exists.
 
-SHL-16.3 `shorline corpus-validate` runs the scanner on every instance and compares to labels: every expected finding present, no unexpected finding at medium confidence or higher. A rule that fires on the vulnerable instance and also on its fixed twin fails validation.
+SHL-16.3 `shorline corpus-validate` runs the scanner on every instance and compares to labels: every expected finding present, no unexpected finding at medium confidence or higher. A rule that fires on the vulnerable instance and also on its fixed twin fails validation. `corpus-validate` fails with exit 2 when the CBOM and SARIF schemas cannot be loaded.
 
 SHL-16.4 Every rule needs at least one positive and one negative instance before it ships. Every catalog entry needs one lockfile fixture. Artifact formats need positive, negative, and fixed-twin instances where a fixed form exists.
 

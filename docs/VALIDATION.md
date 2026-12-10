@@ -128,6 +128,42 @@ Status of the misses listed above:
 
 Manual review covered the three Q2 findings and the A4 on `Attestation` (`crates/twigpine-attest/src/attestation.rs:34`), which has no algorithm field. The 32 Q6 and 9 A8 findings were not reviewed one by one.
 
+## Phase 2c hand review of cross-file findings
+
+Date: 2026-12-08. Target: `twigpine-node` at `5ffe635`. Reviewed: the 32 `shl.rust.q6.crossfile_verify_wrapper` findings and the 9 `shl.rust.a8.unversioned_signed_bytes` findings.
+
+Q6, 32 findings, 13 true:
+
+- True (long-lived signed artifacts):
+  - attestation verify (`twigpine-attest/src/verifier.rs:129`)
+  - ref-update certificates (`twigpine-cli/src/cert.rs:390`, `twigpine-core/src/cert.rs:192`, `twigpine-node/src/durable_outbox.rs:1341`)
+  - encrypted manifests anchored on Arweave (`twigpine-core/src/encrypted_manifest.rs:323`, `twigpine-node/src/arweave.rs:298`)
+  - model release manifests (`twigpine-node/src/api/models.rs:398`, `models/claim.rs:118`, `models/verify.rs:62`)
+  - UCAN issue and verify, where `exp` is optional and an exp-less token never expires (`twigpine-cli/src/ucan_cmd.rs:747`, `twigpine-core/src/ucan.rs:404`)
+  - mirror proof admission, which deliberately skips `exp` and is bounded only by single-use `jti` (`twigpine-node/src/sync.rs:921`)
+  - the CLI `identity sign` of an arbitrary message, reached through the top-level dispatcher (`twigpine-cli/src/main.rs:188`)
+- False, 15: RFC 9421 HTTP request signing through `http_sig::sign_request` and the `NodeClient::get_signed`, `get_maybe_signed` and `get_authed` wrappers. The signature covers `created` and a 128-bit nonce, and the server enforces an age window (`HttpSignature::check_created`) plus a nonce ledger. The sign side cannot see the verifier.
+  - Sites: `git-remote-twigpine/src/main.rs:508`, `twigpine-node/src/lib.rs:1708`, and in `twigpine-cli/src/` the files `clone.rs:324`, `http.rs:265`, `ipfs_cmd.rs:110`, `mcp.rs:722`, `model.rs:833`, `node.rs:256`, `pr.rs:290`, `protect.rs:155`, `repo.rs:517`, `star.rs:121`, `task.rs:458`, `visibility.rs:173` and `webhook.rs:154`.
+  - Considered and rejected: crediting Q7 when the signed bytes include the current time. Long-lived ref-update certificates, push certificates and issue signatures in the same codebase also sign `Utc::now()`, so that rule would turn real Q6 findings into Q7.
+- False, 4: freshness is enforced, but in a place SHL-7.4 says is not credited.
+  - `auth/mod.rs:434`: `check_created()` is a helper called before verify.
+  - `api/register.rs:45` and `api/repos.rs:306`: `exp` is checked after verify inside `verify_token`, under `check_exp=true`.
+  - `p2p/mod.rs:521`: the timestamp window and seen-set are checked at ingest, in the caller.
+
+A8, 9 findings, at most 1 true:
+
+- Removed by the precision fixes:
+  - `clone.rs:589` and `model.rs:795`: read-only helpers.
+  - `identity.rs:144`: keypair loader in the key argument.
+  - `encrypted_manifest.rs:71` and `models/claim.rs:25`: error helpers inside `map_err` and `ok_or_else`. The first also hit the `envelope.payload` field-access match.
+- Documented limits:
+  - `cert.rs:109`: the body has `type = "gitlawb/ref-update/v1"`, set from a constant elsewhere.
+  - `p2p/mod.rs:416`: the event has a `v: u32` field.
+  - `ans104.rs:369`: the deep hash starts with `b"dataitem"`, `b"1"`, which is the ANS-104 domain and version.
+- Arguable true positive, low value: `http_sig.rs:219`, the RFC 9421 signature base, a standard format without a version field.
+
+After the A8 precision fixes, the scan had 138 findings. The five false-positive A8 findings listed above disappeared, and no Q or other agility finding changed. Q6 precision is 13 of 32. A8 precision is at most 1 of 4.
+
 ## Rule and implementation fixes made during validation
 
 - Dependency evidence attachment now iterates over a snapshot. Appending evidence while iterating the same list previously caused unbounded memory growth on the real scan.
