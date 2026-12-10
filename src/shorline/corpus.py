@@ -110,28 +110,49 @@ def _label_text(label: dict) -> str:
     return str(label.get("rule_id") or f"{label.get('class', '?')}:{label.get('algorithm', '?')}")
 
 
-def _validate_output_schema(case_name: str, result: ScanResult, failures: list[str]) -> None:
+def _schema_dir() -> Path:
+    candidates = [
+        repository_root() / "tests" / "schemas",
+        Path(__file__).resolve().parents[2] / "tests" / "schemas",
+    ]
+    for candidate in candidates:
+        if candidate.is_dir():
+            return candidate
+    return candidates[-1]
+
+
+def _load_output_schemas() -> tuple[object, dict, dict]:
     try:
         import jsonschema
-    except ImportError:
-        return
-    schemas = repository_root() / "tests" / "schemas"
-    if not schemas.is_dir():
-        schemas = Path(__file__).resolve().parents[2] / "tests" / "schemas"
-    if not schemas.is_dir():
-        return
-    documents = [
-        ("CBOM", json.loads(render_cbom(result)), schemas / "bom-1.6.schema.json"),
-        ("SARIF", json.loads(render_sarif(result, include_info=True)), schemas / "sarif-schema-2.1.0.json"),
-    ]
-    for name, document, schema_path in documents:
+    except ImportError as exc:
+        raise CorpusError("output schema validation needs the jsonschema package; install shorline with the test extra: pip install -e '.[test]'") from exc
+    schema_dir = _schema_dir()
+    if not schema_dir.is_dir():
+        raise CorpusError(f"output schema directory not found: {schema_dir}")
+    schemas = []
+    for name in ("bom-1.6.schema.json", "sarif-schema-2.1.0.json"):
+        path = schema_dir / name
         try:
-            jsonschema.validate(document, json.loads(schema_path.read_text(encoding="utf-8")))
+            schemas.append(json.loads(path.read_text(encoding="utf-8")))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise CorpusError(f"output schema unreadable: {path}: {exc}") from exc
+    return jsonschema, schemas[0], schemas[1]
+
+
+def _validate_output_schema(case_name: str, result: ScanResult, failures: list[str], output_schemas: tuple[object, dict, dict]) -> None:
+    jsonschema, cbom_schema, sarif_schema = output_schemas
+    documents = [
+        ("CBOM", json.loads(render_cbom(result)), cbom_schema),
+        ("SARIF", json.loads(render_sarif(result, include_info=True)), sarif_schema),
+    ]
+    for name, document, schema in documents:
+        try:
+            jsonschema.validate(document, schema)
         except Exception as exc:
             failures.append(f"{case_name}: {name} output does not validate: {exc}")
 
 
-def _scan_case(case: Path) -> CaseReport:
+def _scan_case(case: Path, output_schemas: tuple[object, dict, dict]) -> CaseReport:
     failures: list[str] = []
     try:
         expect, forbid, fixed_twin_of = _load_labels(case / "labels.toml")
@@ -151,7 +172,7 @@ def _scan_case(case: Path) -> CaseReport:
     for finding in result.findings:
         if finding.confidence in CONFIDENCE_AT_LEAST_MEDIUM and not any(_matches(label, finding) for label in expect):
             failures.append(f"{case.name}: unexpected finding: {finding.rule_id} at {finding.primary_path()}:{finding.primary_line()}")
-    _validate_output_schema(case.name, result, failures)
+    _validate_output_schema(case.name, result, failures, output_schemas)
     return CaseReport(name=case.name, result=result, failures=tuple(failures))
 
 
@@ -174,10 +195,11 @@ def validate_corpus(corpus_dir: Path, max_workers: int | None = None, enforce_ru
     if not case_dirs:
         raise CorpusError(f"corpus directory has no labeled cases: {corpus_dir}")
 
+    output_schemas = _load_output_schemas()
     workers = max_workers or min(8, len(case_dirs))
     cases = []
     with ThreadPoolExecutor(max_workers=workers) as executor:
-        futures = {executor.submit(_scan_case, case): case for case in case_dirs}
+        futures = {executor.submit(_scan_case, case, output_schemas): case for case in case_dirs}
         for future in as_completed(futures):
             cases.append(future.result())
     cases.sort(key=lambda item: item.name)

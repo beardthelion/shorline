@@ -1,8 +1,12 @@
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from shorline.corpus import validate_corpus
+import pytest
+
+import shorline.corpus as corpus
+from shorline.corpus import CorpusError, validate_corpus
 
 
 def write_case(root: Path, name: str, source: str, labels: str) -> Path:
@@ -125,3 +129,29 @@ def test_negative_lookalike_marker_in_labels_file_does_not_count_as_exercised(tm
 
     assert report.coverage["shl.rust.q1.sha1_constructor"]["negative"] is False
     assert any("negative label does not identify exercised lookalike" in failure for failure in report.failures)
+
+
+def test_corpus_validate_fails_closed_without_jsonschema(tmp_path, monkeypatch):
+    write_case(
+        tmp_path,
+        "sha1-positive",
+        "pub fn object_id() {\n    let mut digest = sha1::Sha1::new();\n}\n",
+        '[[expect]]\nrule_id = "shl.rust.q1.sha1_constructor"\nclass = "Q1"\nalgorithm = "sha1"\npath = "src/lib.rs"\n',
+    )
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+
+    with pytest.raises(CorpusError, match="jsonschema"):
+        validate_corpus(tmp_path, max_workers=1, enforce_rule_coverage=False)
+
+
+def test_corpus_validate_fails_closed_without_schema_dir(tmp_path, monkeypatch):
+    write_case(
+        tmp_path,
+        "sha1-positive",
+        "pub fn object_id() {\n    let mut digest = sha1::Sha1::new();\n}\n",
+        '[[expect]]\nrule_id = "shl.rust.q1.sha1_constructor"\nclass = "Q1"\nalgorithm = "sha1"\npath = "src/lib.rs"\n',
+    )
+    monkeypatch.setattr(corpus, "_schema_dir", lambda: tmp_path / "missing")
+
+    with pytest.raises(CorpusError, match="schema directory"):
+        validate_corpus(tmp_path, max_workers=1, enforce_rule_coverage=False)

@@ -1,6 +1,8 @@
 import json
+import sys
 
 from shorline.cli import main
+from tests.test_corpus import write_case
 
 
 def test_empty_scan_returns_native_json(tmp_path, capsys):
@@ -258,3 +260,19 @@ def test_output_write_failure_is_operational_failure(tmp_path, capsys):
 
     assert rc == 2
     assert "cannot write output" in capsys.readouterr().err.lower()
+
+
+def test_cli_corpus_validate_exits_2_without_jsonschema(tmp_path, monkeypatch, capsys):
+    write_case(
+        tmp_path,
+        "sha1-positive",
+        "pub fn object_id() {\n    let mut digest = sha1::Sha1::new();\n}\n",
+        '[[expect]]\nrule_id = "shl.rust.q1.sha1_constructor"\nclass = "Q1"\nalgorithm = "sha1"\npath = "src/lib.rs"\n',
+    )
+    monkeypatch.setitem(sys.modules, "jsonschema", None)
+    capsys.readouterr()
+
+    rc = main(["corpus-validate", str(tmp_path)])
+
+    assert rc == 2
+    assert "jsonschema" in capsys.readouterr().err
