@@ -164,6 +164,35 @@ A8, 9 findings, at most 1 true:
 
 After the A8 precision fixes, the scan had 138 findings. The five false-positive A8 findings listed above disappeared, and no Q or other agility finding changed. Q6 precision is 13 of 32. A8 precision is at most 1 of 4.
 
+## Second-repository validation: ruma and tough
+
+Date: 2026-12-19. Scanner: shorline 0.4.0. Targets: shallow clones of `ruma/ruma` at `e983c748b78371405c63dee90dabaec8f19c1037` (866 `.rs` files) and `awslabs/tough` at `a2728e8596b9498acbd8cfe0ad7bceefc717eccf` (76 `.rs` files), scanned read-only with `--include-info` and no policy file. Both findings lists were reviewed by hand.
+
+| | ruma | tough |
+|---|---|---|
+| Exit code | 2 (1 after pruning, see below) | 1 |
+| Findings | 16 | 29 |
+| Gating findings | 1 | 2 |
+
+ruma cannot be scanned as is. Semgrep 1.177.0 reports `PartialParsing` on 15 files in `ruma-client-api` and `ruma-events`. All of them put `#[cfg(...)]` attributes on fields in struct patterns or destructuring, which is valid Rust. SHL-15.1 makes incomplete analysis an operational failure, so the scan exits 2. None of the 15 files calls a cryptographic primitive. The results below come from a scratch copy with those 15 files removed.
+
+Every gating finding on both targets is a private key committed as a test fixture: `crates/ruma-signatures/tests/it/keys/ed25519.der`, and `tough/tests/data/snakeoil.pem` and `snakeoil_2.pem`. Test-path scoping applies to Semgrep matches but not to D5 artifact findings, so these keys gate at high severity.
+
+ruma, signature findings:
+
+- Q6, 4 findings covering 5 sites, all true. `XMatrix::sign_http_request` (`ruma-federation-api/src/authentication.rs:259`) signs method, URI, origin, destination and body with no timestamp, so a captured request signature never expires. `sign_json` and `hash_and_sign_event` (`ruma-signatures/src/sign.rs:236`, with `sign.rs:306` folded in as evidence) sign event JSON that is meant to stay verifiable. `Ed25519KeyPair::sign` (`ed25519.rs:170`) and the Ed25519 verifier (`ed25519.rs:240`) are the primitives under both.
+- No cross-file findings. Inside the repository, `sign_json` and `verify_json` are called only from tests and doc comments; the callers are homeservers outside it. Verification also goes through the `Verifier` trait (`verifier_from_algorithm` returns `impl Verifier`), and SHL-7.4 leaves trait dispatch out of the model. So `XMatrix::verify_http_request` is not reported, although the primitive it reaches is. Server keys carry `valid_until_ts`, but ruma never checks it, which leaves that check to the consuming server.
+- A4 at `ruma-signatures/src/sign.rs:340`, false. The `Signature` struct has no algorithm field, but its `key_id` has the form `ed25519:<name>`, `Signature::algorithm()` parses it, and verification selects the verifier from that algorithm.
+
+tough, signature findings:
+
+- Direct Q6, 3 findings, all true: the Ed25519 signer (`tough/src/sign.rs:162`), `SignedRole::new` (`editor/signed.rs:91`), and `verify_role` (`schema/verify.rs:38`). TUF verifies intermediate root files in a rotation chain without checking their expiry, so root signatures are long-lived, and these paths handle root.
+- Cross-file Q6, 8 findings, 1 true. `tuftool/src/root.rs:348` signs `root.json`, which is true. The other 7 sign targets, snapshot or timestamp metadata through `RepositoryEditor::sign`, `TargetsEditor::create_signed` and `SignedRole::new`, called from `editor/mod.rs:195`, `editor/targets.rs:564`, and in `tuftool/src/` the files `add_role.rs:228`, `create.rs:118`, `transfer_metadata.rs:135`, `update.rs:185` and `update_targets.rs:109`. That metadata carries `expires`, and the client rejects it once expired (`check_expired` in `tough/src/lib.rs`), but the check runs in the caller after `verify_role`, which SHL-7.4 does not credit, and the signing side cannot see it.
+- Verify-side recall gap: `verify_role` is called as `root.signed.verify_role(...)` in `lib.rs` and `cache.rs`. A receiver reached through a field access is not typed (SHL-7.4), so these callers get no cross-file finding. The direct finding at `schema/verify.rs:38` still reports the verify site.
+- A4 at `tough/src/schema/mod.rs:112`, false. The `Signature` struct holds only `keyid` and `sig`, but the key it names in `root.json` carries its own `keytype` and `scheme`, so the algorithm is bound to the key record.
+
+Precision across both targets: direct Q6 7 of 7, cross-file Q6 1 of 8, A4 0 of 2, gating artifact findings 0 of 3. With Twigpine, cross-file Q6 stands at 14 of 40. The false cross-file results again share one cause: freshness enforced outside the function that calls the wrapper. tough also shows the per-call-site cost again: one wrapper produced 8 findings.
+
 ## Rule and implementation fixes made during validation
 
 - Dependency evidence attachment now iterates over a snapshot. Appending evidence while iterating the same list previously caused unbounded memory growth on the real scan.
