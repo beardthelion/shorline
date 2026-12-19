@@ -55,6 +55,15 @@ reason = "Migration tracked in issue 42"
 expires = "2027-06-01"
 ```
 
+A path the analysis cannot handle, such as a file Semgrep cannot parse or vendored code, can be excluded in `shorline.toml` with the same reason and expiry rule. Every report prints the active excludes:
+
+```toml
+[[exclude]]
+paths = ["crates/foo/src/generated/**"]
+reason = "Semgrep cannot parse cfg attributes on struct pattern fields"
+expires = "2027-06-30"
+```
+
 ## Why
 
 Most "quantum-vulnerable crypto" lists stop at the algorithm name: RSA, ECDSA, X25519 are Shor-broken, SHA-256 and AES-256 are fine. That is true and it is not enough to decide what to fix first. Two Shor-broken uses can have very different urgency:

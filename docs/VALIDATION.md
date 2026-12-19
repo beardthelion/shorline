@@ -193,6 +193,8 @@ tough, signature findings:
 
 Precision across both targets: direct Q6 7 of 7, cross-file Q6 1 of 8, A4 0 of 2, gating artifact findings 0 of 3. With Twigpine, cross-file Q6 stands at 14 of 40. The false cross-file results again share one cause: freshness enforced outside the function that calls the wrapper. tough also shows the per-call-site cost again: one wrapper produced 8 findings.
 
+Rescan after test-scoped artifacts and policy excludes (same commits, same flags). tough exits 0 with the same 29 finding IDs and no gating findings; the two `snakeoil` keys now carry scope `test`. The unpruned ruma checkout, with a policy file excluding the 15 unparseable files until 2027-06-30, exits 0 with the same 16 finding IDs as the pruned scan, reports the 15 tolerated Semgrep errors in `excluded_errors`, and has no gating findings; `ed25519.der` now carries scope `test`. Twigpine at `5ffe635` keeps its 138 finding IDs and 6 gating findings unchanged.
+
 ## Rule and implementation fixes made during validation
 
 - Dependency evidence attachment now iterates over a snapshot. Appending evidence while iterating the same list previously caused unbounded memory growth on the real scan.
