@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from shorline.models import Evidence, Finding, Location, ScanResult
-from shorline.policy import PolicyError, apply_policy
+from shorline.policy import PolicyError, active_excludes, apply_policy, load_policy
 
 
 def q2_finding(finding_id: str = "shl-aaaaaaaaaaaaaaaa", path: str = "src/encrypt.rs") -> Finding:
@@ -201,3 +201,43 @@ def test_policy_does_not_gate_test_scope(scope, gates):
     apply_policy(result, None, None, "2026-12-19")
 
     assert finding.gating is gates
+
+
+VALID_EXCLUDE = {"paths": '["vendor/**"]', "reason": '"parser gap"', "expires": '"2027-01-01"'}
+
+
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"reason": None},
+        {"reason": '"   "'},
+        {"expires": None},
+        {"expires": '"not-a-date"'},
+        {"paths": "[]"},
+        {"paths": '"vendor/**"'},
+        {"paths": '["/etc/**"]'},
+        {"paths": '["../outside/**"]'},
+    ],
+)
+def test_exclude_entry_requires_reason_and_expires(tmp_path, override):
+    fields = {**VALID_EXCLUDE, **override}
+    body = "[[exclude]]\n" + "".join(f"{key} = {value}\n" for key, value in fields.items() if value is not None)
+    policy_path = tmp_path / "shorline.toml"
+    policy_path.write_text(body)
+
+    with pytest.raises(PolicyError):
+        load_policy(policy_path)
+
+
+def test_active_excludes_drop_expired_entries(tmp_path):
+    policy_path = tmp_path / "shorline.toml"
+    policy_path.write_text(
+        '[[exclude]]\npaths = ["a/**"]\nreason = "r"\nexpires = "2026-12-31"\n'
+        '[[exclude]]\npaths = ["b/**"]\nreason = "r"\nexpires = "2026-01-01"\n'
+    )
+
+    active = active_excludes(load_policy(policy_path), "2026-12-19")
+
+    assert [item.paths for item in active] == [("a/**",)]
+    assert active[0].matches("a/x/y.rs")
+    assert not active[0].matches("b/y.rs")

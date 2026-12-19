@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from shorline.semgrep_runner import SemgrepExecutionError, run_semgrep
+from shorline.semgrep_runner import SemgrepExecutionError, parse_semgrep_output, run_semgrep
 
 
 def test_run_semgrep_parses_matches_with_relative_paths(tmp_path):
@@ -77,3 +77,62 @@ def test_semgrep_exit_zero_with_analysis_errors_is_incomplete(monkeypatch, tmp_p
 
     with pytest.raises(SemgrepExecutionError, match="analysis incomplete"):
         run_semgrep(tmp_path, tmp_path)
+
+
+def _semgrep_payload(scan_root, error_path=None, result_path="src/lib.rs", with_error=True):
+    errors = []
+    if with_error:
+        error = {"type": ["PartialParsing", [{"path": "x"}]], "message": "", "level": "warn"}
+        if error_path is not None:
+            error["path"] = str(scan_root / error_path)
+        errors.append(error)
+    results = [
+        {
+            "check_id": "test.rule",
+            "path": str(scan_root / result_path),
+            "start": {"line": 1, "col": 1},
+            "end": {"line": 1, "col": 5},
+            "extra": {"message": "m", "metadata": {}, "lines": "x"},
+        }
+    ]
+    return json.dumps({"results": results, "errors": errors})
+
+
+def test_partial_parsing_error_in_excluded_path_is_tolerated(tmp_path):
+    tolerated = []
+    matches = parse_semgrep_output(
+        _semgrep_payload(tmp_path, error_path="vendor/bad.rs"),
+        tmp_path,
+        excluded=lambda path: path.startswith("vendor/"),
+        tolerated=tolerated,
+    )
+
+    assert [match.path for match in matches] == ["src/lib.rs"]
+    assert len(tolerated) == 1
+    assert tolerated[0]["path"] == "vendor/bad.rs"
+    assert "PartialParsing" in tolerated[0]["type"]
+
+
+def test_error_outside_excluded_path_still_fails(tmp_path):
+    with pytest.raises(SemgrepExecutionError, match="analysis incomplete"):
+        parse_semgrep_output(
+            _semgrep_payload(tmp_path, error_path="src/other.rs"),
+            tmp_path,
+            excluded=lambda path: path.startswith("vendor/"),
+            tolerated=[],
+        )
+
+
+def test_error_without_path_still_fails_with_excludes(tmp_path):
+    with pytest.raises(SemgrepExecutionError, match="analysis incomplete"):
+        parse_semgrep_output(_semgrep_payload(tmp_path), tmp_path, excluded=lambda path: True, tolerated=[])
+
+
+def test_match_in_excluded_path_is_dropped(tmp_path):
+    matches = parse_semgrep_output(
+        _semgrep_payload(tmp_path, result_path="vendor/x.rs", with_error=False),
+        tmp_path,
+        excluded=lambda path: path.startswith("vendor/"),
+    )
+
+    assert matches == []

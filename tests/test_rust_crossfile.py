@@ -1244,9 +1244,9 @@ def test_rust_ast_errors_become_operational_errors(tmp_path, monkeypatch):
     from shorline.rust_ast import RustAstError
     from shorline.scanner import OperationalError
 
-    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args: [])
+    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args, **_kwargs: [])
 
-    def fail_rust_ast(*_args):
+    def fail_rust_ast(*_args, **_kwargs):
         raise RustAstError("rust traversal failed")
 
     monkeypatch.setattr(scanner_module, "scan_rust_tree", fail_rust_ast)

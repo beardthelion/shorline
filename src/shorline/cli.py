@@ -10,7 +10,7 @@ from shorline.emitters.human import render_human
 from shorline.emitters.native import render_native
 from shorline.emitters.sarif import render_sarif
 from shorline.corpus import CorpusError, validate_corpus
-from shorline.policy import PolicyError, apply_policy
+from shorline.policy import PolicyError, active_excludes, apply_policy, load_policy
 from shorline.scanner import OperationalError, scan_target
 
 
@@ -70,10 +70,17 @@ def main(argv: list[str] | None = None) -> int:
         return 2
 
     try:
-        result = scan_target(scan_root, catalog_override=args.catalog, cargo_metadata_path=args.cargo_metadata, merge_cbom_paths=args.merge_cbom)
         policy_path = args.policy
         if policy_path is None and (scan_root / "shorline.toml").is_file():
             policy_path = scan_root / "shorline.toml"
+        excludes = active_excludes(load_policy(policy_path), args.as_of) if policy_path is not None else ()
+        result = scan_target(
+            scan_root,
+            catalog_override=args.catalog,
+            cargo_metadata_path=args.cargo_metadata,
+            merge_cbom_paths=args.merge_cbom,
+            excludes=excludes,
+        )
         apply_policy(result, policy_path=policy_path, baseline_path=args.baseline, as_of=args.as_of)
     except (OperationalError, PolicyError) as exc:
         print(str(exc), file=sys.stderr)

@@ -67,6 +67,16 @@ class Surface:
 
 
 @dataclass(frozen=True)
+class Exclude:
+    paths: tuple[str, ...]
+    reason: str
+    expires: dt.date
+
+    def matches(self, path: str) -> bool:
+        return any(glob_matches(pattern, path) for pattern in self.paths)
+
+
+@dataclass(frozen=True)
 class Policy:
     min_severity: str = "high"
     min_confidence: str = "medium"
@@ -75,6 +85,7 @@ class Policy:
     min_symmetric_bits: int = 128
     horizon_years: float = 10.0
     surfaces: tuple[Surface, ...] = field(default_factory=tuple)
+    excludes: tuple[Exclude, ...] = field(default_factory=tuple)
 
 
 @dataclass(frozen=True)
@@ -153,6 +164,26 @@ def load_policy(path: Path) -> Policy:
             )
         )
 
+    excludes = []
+    for index, item in enumerate(data.get("exclude", []), start=1):
+        if not isinstance(item, dict):
+            raise PolicyError(f"exclude entry {index} must be a table")
+        paths = item.get("paths")
+        reason = item.get("reason")
+        if not isinstance(paths, list) or not paths or not all(isinstance(path, str) and path for path in paths):
+            raise PolicyError(f"exclude entry {index} needs a non-empty paths list")
+        if any(_normalized_segments(path) is None for path in paths):
+            raise PolicyError(f"exclude entry {index} paths must be relative to the scan root without '..'")
+        if not isinstance(reason, str) or not reason.strip():
+            raise PolicyError(f"exclude entry {index} needs a non-empty reason")
+        if "expires" not in item:
+            raise PolicyError(f"exclude entry {index} needs an expires date")
+        excludes.append(Exclude(
+            paths=tuple(paths),
+            reason=reason.strip(),
+            expires=_parse_date(item.get("expires"), f"exclude entry {index} expires"),
+        ))
+
     return Policy(
         min_severity=_choice(gating.get("min_severity"), {"info", "low", "medium", "high"}, "gating.min_severity", "high"),
         min_confidence=_choice(gating.get("min_confidence"), {"low", "medium", "high"}, "gating.min_confidence", "medium"),
@@ -161,6 +192,7 @@ def load_policy(path: Path) -> Policy:
         min_symmetric_bits=min_symmetric_bits,
         horizon_years=float(horizon_years),
         surfaces=tuple(surfaces),
+        excludes=tuple(excludes),
     )
 
 
@@ -228,10 +260,19 @@ def _apply_deadlines(finding, as_of: dt.date) -> None:
         finding.severity = "medium"
 
 
+def _effective_date(as_of: str | None) -> dt.date:
+    return _parse_date(as_of, "--as-of") if as_of is not None else dt.datetime.now(dt.UTC).date()
+
+
+def active_excludes(policy: Policy, as_of: str | None) -> tuple[Exclude, ...]:
+    effective_date = _effective_date(as_of)
+    return tuple(item for item in policy.excludes if effective_date <= item.expires)
+
+
 def apply_policy(result: ScanResult, policy_path: Path | None, baseline_path: Path | None, as_of: str | None) -> ScanResult:
     policy = load_policy(policy_path) if policy_path is not None else Policy()
     baseline = load_baseline(baseline_path) if baseline_path is not None else []
-    effective_date = _parse_date(as_of, "--as-of") if as_of is not None else dt.datetime.now(dt.UTC).date()
+    effective_date = _effective_date(as_of)
     result.context_declared = bool(policy.surfaces)
 
     active_baseline_ids = {entry.id for entry in baseline if effective_date <= entry.expires}

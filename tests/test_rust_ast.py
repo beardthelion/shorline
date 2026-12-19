@@ -477,3 +477,17 @@ def test_function_takes_innermost_enclosing_impl_type():
     assert [(item.name, item.impl_type) for item in rust_file.functions] == [
         ("a", "Outer"), ("inner_scope", "Outer"), ("b", "Inner"), ("c", "Outer"), ("d", None),
     ]
+
+
+def test_scan_rust_tree_skips_excluded_paths_before_parsing(tmp_path):
+    deep = tmp_path / "vendor_src" / "deep.rs"
+    deep.parent.mkdir()
+    deep.write_text("mod a {\n" * 300 + "}\n" * 300)
+    (tmp_path / "lib.rs").write_text("fn ok() {}\n")
+
+    with pytest.raises(RustAstError):
+        scan_rust_tree(tmp_path)
+
+    files = scan_rust_tree(tmp_path, excluded=lambda path: path.startswith("vendor_src/"))
+
+    assert [item.path for item in files] == ["lib.rs"]

@@ -5,6 +5,7 @@ import binascii
 import os
 import re
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -535,7 +536,7 @@ def _is_candidate(path: Path) -> bool:
     )
 
 
-def _artifact_files(root: Path) -> list[Path]:
+def _artifact_files(root: Path, excluded: Callable[[str], bool] | None = None) -> list[Path]:
     found = []
     errors = []
 
@@ -550,6 +551,8 @@ def _artifact_files(root: Path) -> list[Path]:
         for filename in sorted(filenames):
             candidate = Path(directory) / filename
             if candidate.is_symlink() or not _is_candidate(candidate):
+                continue
+            if excluded is not None and excluded(candidate.relative_to(root).as_posix()):
                 continue
             try:
                 metadata = candidate.stat()
@@ -772,10 +775,14 @@ def _finding(observation: Observation, registry: Registry) -> Finding:
     )
 
 
-def scan_artifacts(scan_root: Path, registry: Registry) -> tuple[list[Finding], list[InventoryItem]]:
+def scan_artifacts(
+    scan_root: Path,
+    registry: Registry,
+    excluded: Callable[[str], bool] | None = None,
+) -> tuple[list[Finding], list[InventoryItem]]:
     root = scan_root.resolve()
     observations: list[Observation] = []
-    for path in _artifact_files(root):
+    for path in _artifact_files(root, excluded):
         relative = path.relative_to(root).as_posix()
         try:
             data = path.read_bytes()

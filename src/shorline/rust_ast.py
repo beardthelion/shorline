@@ -5,6 +5,7 @@ import re
 import stat
 import tomllib
 from bisect import bisect_left, bisect_right
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -759,7 +760,7 @@ def _read_rust_file(path: Path, relative: str, crate: str | None = None) -> Rust
     return replace(parse_rust_source(text, relative), crate=crate)
 
 
-def scan_rust_tree(scan_root: Path) -> list[RustFile]:
+def scan_rust_tree(scan_root: Path, excluded: Callable[[str], bool] | None = None) -> list[RustFile]:
     root = scan_root.resolve()
     found = []
     errors = []
@@ -779,7 +780,7 @@ def scan_rust_tree(scan_root: Path) -> list[RustFile]:
                     continue
                 candidate = Path(directory) / filename
                 relative = candidate.relative_to(root).as_posix()
-                if candidate.is_symlink() or is_test_path(relative):
+                if candidate.is_symlink() or is_test_path(relative) or (excluded is not None and excluded(relative)):
                     continue
                 try:
                     metadata = candidate.stat()

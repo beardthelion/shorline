@@ -1,4 +1,6 @@
 import json
+
+import pytest
 import sys
 from pathlib import Path
 
@@ -284,3 +286,80 @@ def test_cli_corpus_validate_exits_2_without_jsonschema(tmp_path, monkeypatch, c
 
     assert rc == 2
     assert "jsonschema" in capsys.readouterr().err
+
+
+CFG_PATTERN_SOURCE = (
+    "struct S { a: u8, b: u8 }\n"
+    "fn f(v: S) {\n"
+    "    let S {\n"
+    "        #[cfg(feature = \"x\")]\n"
+    "        a,\n"
+    "        b,\n"
+    "    } = v;\n"
+    "}\n"
+)
+
+
+def _partial_parse_tree(tmp_path, capsys):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src" / "cfgpat.rs").write_text(CFG_PATTERN_SOURCE)
+    (tmp_path / "src" / "lib.rs").write_text("fn sign_it(keypair: &K, m: &[u8]) { let s = keypair.sign(m); }\n")
+    rc = main(["scan", str(tmp_path), "--json"])
+    captured = capsys.readouterr()
+    if rc in (0, 1):
+        pytest.skip("installed Semgrep parses cfg attributes on pattern fields")
+    assert rc == 2
+    assert "PartialParsing" in captured.err
+
+
+def _write_exclude_policy(tmp_path, expires):
+    (tmp_path / "shorline.toml").write_text(
+        '[[exclude]]\npaths = ["src/cfgpat.rs"]\nreason = "Semgrep cannot parse cfg on pattern fields"\n'
+        f'expires = "{expires}"\n'
+    )
+
+
+def test_policy_exclude_tolerates_semgrep_partial_parse(tmp_path, capsys):
+    _partial_parse_tree(tmp_path, capsys)
+    _write_exclude_policy(tmp_path, "2099-01-01")
+
+    rc = main(["scan", str(tmp_path), "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    assert rc != 2
+    assert any(
+        item["rule_id"] == "shl.rust.q6.ed25519_sign_longlived" and item["locations"][0]["path"] == "src/lib.rs"
+        for item in output["findings"]
+    )
+    assert output["exclusions"] == [
+        {"paths": ["src/cfgpat.rs"], "reason": "Semgrep cannot parse cfg on pattern fields", "expires": "2099-01-01"}
+    ]
+    assert [item["path"] for item in output["excluded_errors"]] == ["src/cfgpat.rs"]
+
+
+def test_expired_policy_exclude_stops_tolerating(tmp_path, capsys):
+    _partial_parse_tree(tmp_path, capsys)
+    _write_exclude_policy(tmp_path, "2000-01-01")
+
+    rc = main(["scan", str(tmp_path), "--json"])
+
+    assert rc == 2
+    assert "PartialParsing" in capsys.readouterr().err
+
+
+def test_invalid_exclude_entry_is_operational_failure(tmp_path, capsys):
+    (tmp_path / "shorline.toml").write_text('[[exclude]]\npaths = ["x/**"]\nexpires = "2099-01-01"\n')
+
+    rc = main(["scan", str(tmp_path)])
+
+    assert rc == 2
+    assert "reason" in capsys.readouterr().err
+
+
+def test_native_json_lists_empty_exclusions(tmp_path, capsys):
+    rc = main(["scan", str(tmp_path), "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    assert rc == 0
+    assert output["exclusions"] == []
+    assert output["excluded_errors"] == []

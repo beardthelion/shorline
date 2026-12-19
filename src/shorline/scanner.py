@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import shutil
+from collections.abc import Sequence
 from importlib.resources import files
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from shorline.lockfile_js import scan_js_lockfiles
 from shorline.lockfile_python import scan_python_lockfiles
 from shorline.manifest import ManifestParseError, ProviderEvidence, scan_manifests
 from shorline.models import Evidence, Finding, InventoryItem, Location, ScanResult
+from shorline.policy import Exclude
 from shorline.registry import Registry, RegistryValidationError, load_registry
 from shorline.rust_ast import RustAstError, scan_rust_tree
 from shorline.rust_crossfile import RustCrossfileError, run_rust_crossfile
@@ -170,8 +172,20 @@ def _tag_test_scoped_artifacts(findings: list[Finding]) -> None:
             finding.scope = "test"
 
 
-def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_metadata_path: Path | None = None, merge_cbom_paths: list[Path] | None = None) -> ScanResult:
+def _all_locations_excluded(locations: list[Location], excluded) -> bool:
+    return bool(locations) and all(excluded(location.path) for location in locations)
+
+
+def scan_target(
+    scan_root: Path,
+    catalog_override: Path | None = None,
+    cargo_metadata_path: Path | None = None,
+    merge_cbom_paths: list[Path] | None = None,
+    excludes: Sequence[Exclude] = (),
+) -> ScanResult:
     require_semgrep()
+    excluded = (lambda path: any(item.matches(path) for item in excludes)) if excludes else None
+    tolerated_errors: list[dict[str, str]] = []
     registry, catalog = load_scan_data(catalog_override)
     try:
         imported_cboms = [load_external_cbom(path, registry) for path in (merge_cbom_paths or [])]
@@ -195,8 +209,8 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         ))
         rules_root = repository_root() / "rules"
         rule_dirs = [path for path in sorted(rules_root.iterdir()) if path.is_dir()]
-        semgrep_matches = run_semgrep(scan_root.resolve(), rule_dirs)
-        artifact_findings, artifact_inventory = scan_artifacts(scan_root.resolve(), registry)
+        semgrep_matches = run_semgrep(scan_root.resolve(), rule_dirs, excluded=excluded, tolerated=tolerated_errors)
+        artifact_findings, artifact_inventory = scan_artifacts(scan_root.resolve(), registry, excluded)
         _tag_test_scoped_artifacts(artifact_findings)
     except (ArtifactScanError, LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
@@ -210,7 +224,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     cross_check_provider_installations(semgrep_findings, provider_evidence)
     attach_dependency_evidence(semgrep_findings, dependency_evidence)
     try:
-        rust_files = scan_rust_tree(scan_root.resolve())
+        rust_files = scan_rust_tree(scan_root.resolve(), excluded=excluded)
     except RustAstError as exc:
         raise OperationalError(str(exc)) from exc
     try:
@@ -281,6 +295,9 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
     findings.extend(crossfile_findings)
     findings = suppress_bounded_signature_overlap(deduplicate_findings(findings))
 
+    if excluded is not None:
+        findings = [item for item in findings if not _all_locations_excluded(item.locations, excluded)]
+        inventory = [item for item in inventory if not _all_locations_excluded(item.locations, excluded)]
     result = ScanResult(
         versions={
             "tool": __version__,
@@ -292,6 +309,11 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         findings=findings,
         inventory=inventory,
         registry_entries=registry.entries,
+        exclusions=[
+            {"paths": list(item.paths), "reason": item.reason, "expires": item.expires.isoformat()}
+            for item in excludes
+        ],
+        excluded_errors=sorted(tolerated_errors, key=lambda item: (item["path"], item["type"])),
     )
     for imported in imported_cboms:
         merge_external_cbom(result, imported)

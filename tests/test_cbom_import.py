@@ -597,7 +597,7 @@ def test_deep_and_oversized_cbom_inputs_are_operational_errors(tmp_path, monkeyp
 def test_two_merge_cbom_inputs_are_scanned_together(tmp_path, capsys, monkeypatch):
     import shorline.scanner as scanner_module
 
-    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args: [])
+    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args, **_kwargs: [])
     first_document = external_document()
     second_document = external_document()
     second_component = second_document["components"][0]

@@ -227,9 +227,9 @@ def test_artifact_scan_errors_become_operational_errors(tmp_path, monkeypatch):
     from shorline.artifacts import ArtifactScanError
     from shorline.scanner import OperationalError
 
-    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args: [])
+    monkeypatch.setattr(scanner_module, "run_semgrep", lambda *_args, **_kwargs: [])
 
-    def fail_artifacts(*_args):
+    def fail_artifacts(*_args, **_kwargs):
         raise ArtifactScanError("artifact traversal failed")
 
     monkeypatch.setattr(scanner_module, "scan_artifacts", fail_artifacts)
@@ -551,3 +551,23 @@ def test_test_scope_requires_every_location_in_tests():
 
     assert mixed.scope == "normal"
     assert only_tests.scope == "test"
+
+
+def test_excluded_artifact_is_not_scanned(tmp_path):
+    from shorline.policy import Exclude
+    import datetime as dt
+
+    key = tmp_path / "third_party" / "keys" / "id.key"
+    key.parent.mkdir(parents=True)
+    key.write_text(ed25519_private_key_pem())
+
+    without = scan_target(tmp_path)
+    excluded = scan_target(tmp_path, excludes=[Exclude(paths=("third_party/**",), reason="vendored", expires=dt.date(2099, 1, 1))])
+
+    def at_path(result):
+        return [item for item in result.findings if item.locations[0].path == "third_party/keys/id.key"], [
+            item for item in result.inventory if any(location.path == "third_party/keys/id.key" for location in item.locations)
+        ]
+
+    assert all(at_path(without))
+    assert at_path(excluded) == ([], [])

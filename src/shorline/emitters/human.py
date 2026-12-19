@@ -47,5 +47,9 @@ def render_human(result: ScanResult) -> str:
         "This is a static scan: it reports what source and configuration allow, not what a peer negotiates at runtime. "
         "Confirm transport behavior with a live handshake capture where that matters."
     )
+    for exclusion in result.exclusions:
+        lines.append(f"excluded by policy until {exclusion['expires']}: {', '.join(exclusion['paths'])} ({exclusion['reason']})")
+    if result.excluded_errors:
+        lines.append(f"{len(result.excluded_errors)} Semgrep errors tolerated in excluded paths")
     lines.append(f"registry {result.versions.get('registry', 'unknown')}, catalog {result.versions.get('catalog', 'unknown')}, context: {'declared' if result.context_declared else 'undeclared'}")
     return "\n".join(lines) + "\n"

@@ -149,6 +149,8 @@ class ScanResult:
     findings: list[Finding] = field(default_factory=list)
     inventory: list[InventoryItem] = field(default_factory=list)
     registry_entries: dict[str, Any] = field(default_factory=dict)
+    exclusions: list[dict[str, Any]] = field(default_factory=list)
+    excluded_errors: list[dict[str, str]] = field(default_factory=list)
 
     def summary(self) -> dict[str, int]:
         counts = {
@@ -182,5 +184,7 @@ class ScanResult:
             "context_declared": self.context_declared,
             "findings": [finding.to_dict() for finding in findings],
             "inventory": [item.to_dict() for item in self.inventory],
+            "exclusions": self.exclusions,
+            "excluded_errors": self.excluded_errors,
             "summary": self.summary(),
         }

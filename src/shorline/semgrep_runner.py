@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import subprocess
 from dataclasses import dataclass
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -32,12 +33,26 @@ def _normalized_path(raw_path: str, scan_root: Path) -> str:
     return path.as_posix()
 
 
-def parse_semgrep_output(text: str, scan_root: Path) -> list[SemgrepMatch]:
+def parse_semgrep_output(
+    text: str,
+    scan_root: Path,
+    excluded: Callable[[str], bool] | None = None,
+    tolerated: list[dict[str, str]] | None = None,
+) -> list[SemgrepMatch]:
     try:
         raw = json.loads(text)
     except json.JSONDecodeError as exc:
         raise SemgrepExecutionError(f"semgrep did not produce valid JSON: {exc}") from exc
-    errors = raw.get("errors", [])
+    errors = []
+    for error in raw.get("errors", []):
+        raw_path = error.get("path") if isinstance(error, dict) else None
+        if excluded is not None and isinstance(raw_path, str) and raw_path:
+            relative = _normalized_path(raw_path, scan_root)
+            if excluded(relative):
+                if tolerated is not None:
+                    tolerated.append({"path": relative, "type": str(error.get("type", "unknown"))})
+                continue
+        errors.append(error)
     if errors:
         details = []
         for error in errors:
@@ -55,10 +70,13 @@ def parse_semgrep_output(text: str, scan_root: Path) -> list[SemgrepMatch]:
         extra = result.get("extra", {})
         start = result.get("start", {})
         end = result.get("end", {})
+        path = _normalized_path(result.get("path", ""), scan_root)
+        if excluded is not None and excluded(path):
+            continue
         matches.append(
             SemgrepMatch(
                 rule_id=result.get("check_id", ""),
-                path=_normalized_path(result.get("path", ""), scan_root),
+                path=path,
                 line=int(start.get("line", 1)),
                 end_line=int(end["line"]) if isinstance(end, dict) and "line" in end else None,
                 message=extra.get("message", ""),
@@ -69,7 +87,13 @@ def parse_semgrep_output(text: str, scan_root: Path) -> list[SemgrepMatch]:
     return sorted(matches, key=lambda item: (item.path, item.line, item.rule_id))
 
 
-def run_semgrep(scan_root: Path, rules_dir: Path | list[Path], timeout_seconds: int = 120) -> list[SemgrepMatch]:
+def run_semgrep(
+    scan_root: Path,
+    rules_dir: Path | list[Path],
+    timeout_seconds: int = 120,
+    excluded: Callable[[str], bool] | None = None,
+    tolerated: list[dict[str, str]] | None = None,
+) -> list[SemgrepMatch]:
     command = [
         "semgrep",
         "scan",
@@ -90,4 +114,4 @@ def run_semgrep(scan_root: Path, rules_dir: Path | list[Path], timeout_seconds: 
     if completed.returncode >= 2:
         detail = completed.stderr.strip() or completed.stdout.strip() or f"exit code {completed.returncode}"
         raise SemgrepExecutionError(f"semgrep execution failed: {detail}")
-    return parse_semgrep_output(completed.stdout, scan_root)
+    return parse_semgrep_output(completed.stdout, scan_root, excluded=excluded, tolerated=tolerated)
