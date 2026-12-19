@@ -1,2 +1,2 @@
-__version__ = "0.4.0"
+__version__ = "0.4.1"
 TAXONOMY_VERSION = "0"
