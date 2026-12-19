@@ -46,7 +46,7 @@ $ shorline corpus-validate corpus/
 - run: shorline scan . --policy shorline.toml --sarif shorline.sarif
 ```
 
-A repository can place `shorline.toml` at its root or pass `--policy`. Baseline entries require a reason and expiry date:
+A repository can place `shorline.toml` at its root or pass `--policy`. Accepted findings go in a separate baseline file passed with `--baseline baseline.toml`, and each entry requires a reason and expiry date:
 
 ```toml
 [[entries]]
