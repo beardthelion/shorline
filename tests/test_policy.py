@@ -190,3 +190,14 @@ def test_single_star_surface_globs_do_not_cross_directories_or_suffixes():
     assert surface.matches("src/x.rs")
     assert not surface.matches("src/net/x.rs")
     assert not surface.matches("src-other/x.rs")
+
+
+@pytest.mark.parametrize(("scope", "gates"), [("test", False), ("normal", True)])
+def test_policy_does_not_gate_test_scope(scope, gates):
+    finding = q2_finding()
+    finding.scope = scope
+    result = result_with(finding)
+
+    apply_policy(result, None, None, "2026-12-19")
+
+    assert finding.gating is gates

@@ -5,6 +5,7 @@ import os
 import pytest
 
 from shorline.artifacts import scan_artifacts
+from shorline.cli import main
 from shorline.emitters.cbom import render_cbom
 from shorline.emitters.human import render_human
 from shorline.emitters.sarif import render_sarif
@@ -486,3 +487,67 @@ def test_malformed_openssh_token_does_not_hide_later_valid_key_on_line(tmp_path)
     findings, _inventory = scan_artifacts(tmp_path, registry())
 
     assert any(item.algorithm == "ed25519" for item in findings)
+
+
+def ed25519_private_key_pem():
+    private_info = seq(integer(b"\x00"), seq(oid_hex(ED25519)), octet_string(b"\x11" * 32))
+    encoded = base64.b64encode(private_info).decode()
+    return "-----BEGIN PRIVATE KEY-----\n" + encoded + "\n-----END PRIVATE KEY-----\n"
+
+
+def test_private_key_under_tests_directory_is_test_scoped_and_does_not_gate(tmp_path, capsys):
+    key = tmp_path / "tests" / "data" / "id.key"
+    key.parent.mkdir(parents=True)
+    key.write_text(ed25519_private_key_pem())
+
+    rc = main(["scan", str(tmp_path), "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    findings = [item for item in output["findings"] if item["locations"][0]["path"] == "tests/data/id.key"]
+    assert rc == 0
+    assert findings
+    assert all(item["scope"] == "test" and item["gating"] is False for item in findings)
+    assert any(item["algorithm"] == "ed25519" for item in output["inventory"])
+
+
+def test_private_key_outside_tests_still_gates(tmp_path, capsys):
+    key = tmp_path / "keys" / "id.key"
+    key.parent.mkdir(parents=True)
+    key.write_text(ed25519_private_key_pem())
+
+    rc = main(["scan", str(tmp_path), "--json"])
+    output = json.loads(capsys.readouterr().out)
+
+    findings = [item for item in output["findings"] if item["locations"][0]["path"] == "keys/id.key"]
+    assert rc == 1
+    assert any(item["scope"] == "normal" and item["gating"] is True for item in findings)
+
+
+def test_test_scope_requires_every_location_in_tests():
+    from shorline.models import Finding, Location
+    from shorline.scanner import _tag_test_scoped_artifacts
+
+    def artifact(paths):
+        return Finding(
+            id="shl-test",
+            rule_id="shl.artifact.q5.private_key.ed25519",
+            class_name="Q5",
+            agility=[],
+            exposure="forgery-later",
+            severity="high",
+            confidence="medium",
+            algorithm="ed25519",
+            function="signature",
+            locations=[Location(path=path, line=1) for path in paths],
+            evidence=[],
+            context="undeclared",
+            refs=[],
+            note="key",
+        )
+
+    mixed = artifact(["tests/data/id.key", "src/id.key"])
+    only_tests = artifact(["tests/a.key", "crates/x/tests/b.key"])
+    _tag_test_scoped_artifacts([mixed, only_tests])
+
+    assert mixed.scope == "normal"
+    assert only_tests.scope == "test"

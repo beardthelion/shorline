@@ -20,7 +20,7 @@ from shorline.registry import Registry, RegistryValidationError, load_registry
 from shorline.rust_ast import RustAstError, scan_rust_tree
 from shorline.rust_crossfile import RustCrossfileError, run_rust_crossfile
 from shorline.semgrep_runner import SemgrepExecutionError, run_semgrep
-from shorline.test_scope import is_test_location
+from shorline.test_scope import is_test_location, is_test_path
 
 
 class OperationalError(Exception):
@@ -164,6 +164,12 @@ def _inventory_key(item: InventoryItem) -> tuple[object, ...]:
     )
 
 
+def _tag_test_scoped_artifacts(findings: list[Finding]) -> None:
+    for finding in findings:
+        if finding.locations and all(is_test_path(location.path) for location in finding.locations):
+            finding.scope = "test"
+
+
 def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_metadata_path: Path | None = None, merge_cbom_paths: list[Path] | None = None) -> ScanResult:
     require_semgrep()
     registry, catalog = load_scan_data(catalog_override)
@@ -191,6 +197,7 @@ def scan_target(scan_root: Path, catalog_override: Path | None = None, cargo_met
         rule_dirs = [path for path in sorted(rules_root.iterdir()) if path.is_dir()]
         semgrep_matches = run_semgrep(scan_root.resolve(), rule_dirs)
         artifact_findings, artifact_inventory = scan_artifacts(scan_root.resolve(), registry)
+        _tag_test_scoped_artifacts(artifact_findings)
     except (ArtifactScanError, LockfileParseError, ManifestParseError, SemgrepExecutionError) as exc:
         raise OperationalError(str(exc)) from exc
 

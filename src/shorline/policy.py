@@ -258,7 +258,7 @@ def apply_policy(result: ScanResult, policy_path: Path | None, baseline_path: Pa
         severity_passes = SEVERITY_ORDER.get(finding.severity, -1) >= SEVERITY_ORDER[policy.min_severity]
         confidence_passes = CONFIDENCE_RANK.get(finding.confidence, 99) <= CONFIDENCE_RANK[policy.min_confidence]
         finding.gating = (
-            finding.scope not in {"dev", "build"}
+            finding.scope not in {"dev", "build", "test"}
             and finding.class_name in policy.classes
             and severity_passes
             and confidence_passes
