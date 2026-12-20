@@ -215,3 +215,26 @@ Rescan after test-scoped artifacts and policy excludes (same commits, same flags
 ## Reproduction caveat
 
 The `/tmp` scan outputs are ephemeral. To reproduce, clone the target at the pinned commit, copy the policy above into a file, and run the command at the top of this report from the shorline repository.
+
+## Cross-file Q6 freshness and verifier linkage
+
+Date: 2026-12-20. Scanner: shorline 0.4.1 plus the helper-freshness and sign-side linkage changes on branch `q6-freshness`. Targets: `twigpine-node` at `5ffe635` (read-only archive), `awslabs/tough` at `a2728e8596b9498acbd8cfe0ad7bceefc717eccf`, `ruma/ruma` at `e983c748b78371405c63dee90dabaec8f19c1037` with the 15-file exclude policy from the previous section. Scanned read-only with `--include-info`.
+
+Twigpine, cross-file findings before and after:
+
+- Before: 32 `shl.rust.q6.crossfile_verify_wrapper` findings, 0 Q7.
+- After: 19 Q6 findings and 19 Q7 findings. The six extra findings are rule splits, not new detections: a merged finding whose sibling events moved to Q7 splits into a Q6 finding and a Q7 finding because the stable ID includes the rule ID. The union of distinct call sites is 74 before and after, and every non-cross-file finding is byte-identical (106 findings, same IDs, classes and gating).
+
+Locations that moved from Q6 to Q7, all false positives from the Phase 2c hand review:
+
+- The 15 RFC 9421 sign-side sites from the Phase 2c hand review: `git-remote-twigpine/src/main.rs:508`, `twigpine-node/src/lib.rs:1708`, and in `twigpine-cli/src/` `clone.rs:324`, `http.rs:265`, `ipfs_cmd.rs:110`, `mcp.rs:722`, `model.rs:833`, `node.rs:256`, `pr.rs:290`, `protect.rs:155`, `repo.rs:517`, `star.rs:121`, `task.rs:458`, `visibility.rs:173`, `webhook.rs:154`.
+- `twigpine-node/src/auth/mod.rs:434`, the helper case.
+- Additional caller events from the same linked seeds: `git-remote-twigpine/src/main.rs:761`, `twigpine-cli/src/cert.rs:459`, `twigpine-node/src/api/repos.rs:2855`, `twigpine-node/src/sync.rs:1175`.
+
+The 13 true positives from the Phase 2c hand review all stay Q6, checked site by site, as do the out-of-scope false positives `api/register.rs:45`, `api/repos.rs:306` and `p2p/mod.rs:521`. Gating stays at 6 findings, identical IDs. Cross-file Q6 precision on Twigpine is 13 of 16 hand-reviewed sites.
+
+tough: identical before and after, 29 findings, same IDs, classes and gating, exit 0. The 7 TUF sign-side false positives stay Q6 as the plan requires. ruma: identical before and after, 16 findings, exit 0, no cross-file findings either way.
+
+Across the three repos, hand-reviewed cross-file Q6 is 14 true of 24 sites after the change, up from 14 of 40. Twigpine wall clock: 61.9 s before, 68.1 s after on a quiet machine (75.0 s on a first pass under load), about 10 percent slower, under the 15 percent bar.
+
+Deviation from the plan, reported rather than tuned: the plan expects the Twigpine total to stay at 138 findings. It is 144, because six merged findings split when a sibling event moved to Q7. The rule change is the plan's own effect (IDs change with the rule ID), and the split follows the documented merge behavior, so no code was tuned to suppress it.
