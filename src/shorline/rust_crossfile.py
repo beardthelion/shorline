@@ -18,6 +18,8 @@ PROPAGATED_CLASSES = {"Q2", "Q6", "Q7"}
 SIGNATURE_CLASSES = {"Q6", "Q7"}
 FRESHNESS_RE = re.compile(r"(?i)(?:expiry|expires|exp|max_age|window|nonce)")
 FRESHNESS_NAME_PARTS = {"exp", "expire", "expires", "expiry", "expiration", "window", "nonce"}
+FRESHNESS_TIMESTAMP_FIELDS = {"created", "iat", "issued_at", "timestamp", "signed_at"}
+NOW_SOURCE_RE = re.compile(r"(?:Utc|SystemTime|Instant|OffsetDateTime)\s*::\s*now(?:_utc)?\s*\(")
 SIGNATURE_FIELD_NAMES = {"signature", "sig"}
 ALGORITHM_TAG_FIELDS = {"alg", "algorithm", "key_type", "sig_type"}
 SERIALIZE_DERIVES = {"serialize", "deserialize"}
@@ -747,6 +749,115 @@ def _top_level_disjuncts(condition: str) -> list[str]:
     return parts
 
 
+def _top_level_comparison(text: str) -> tuple[str, str, str] | None:
+    """The single top-level comparison operator of `text`, as (op, left, right)."""
+    depth = 0
+    found = []
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0:
+            pair = text[index:index + 2]
+            if pair in (">=", "<="):
+                found.append((pair, index))
+                index += 2
+                continue
+            if char in "><":
+                found.append((char, index))
+        index += 1
+    if len(found) != 1:
+        return None
+    op, position = found[0]
+    width = len(op)
+    return op, text[:position], text[position + width:]
+
+
+def _strip_balanced_parens(text: str) -> str:
+    while True:
+        stripped = text.strip()
+        if len(stripped) >= 2 and stripped[0] == "(" and stripped[-1] == ")":
+            inner = stripped[1:-1]
+            depth = 0
+            balanced = True
+            for char in inner:
+                if char in "([{":
+                    depth += 1
+                elif char in ")]}":
+                    depth -= 1
+                    if depth < 0:
+                        balanced = False
+                        break
+            if balanced and depth == 0:
+                text = inner
+                continue
+        return stripped
+
+
+def _age_side_texts(age: str, offset: int, bindings: _Bindings) -> list[tuple[str, int]]:
+    """Expressions reached from the age side, each with the offset to judge it at."""
+    texts: list[tuple[str, int]] = []
+    seen: set[tuple[str, int]] = set()
+    pending: list[tuple[str, int]] = []
+    if re.fullmatch(rf"{IDENTIFIER}", age.strip()):
+        pending.append((age.strip(), offset))
+    else:
+        texts.append((age, offset))
+        for identifier in re.findall(rf"\b{IDENTIFIER}\b", age):
+            pending.append((identifier, offset))
+    while pending and len(seen) < MAX_FRESHNESS_WALK:
+        current, at = pending.pop()
+        if (current, at) in seen:
+            continue
+        seen.add((current, at))
+        binding = bindings.value_at(current, at)
+        if binding is None:
+            continue
+        expression = bindings.text(binding)
+        texts.append((expression, binding.start))
+        for identifier in re.findall(rf"\b{IDENTIFIER}\b", expression):
+            pending.append((identifier, binding.start))
+    return texts
+
+
+def _age_window_rejects(disjunct: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
+    """True when the disjunct is an age-window comparison that rejects a stale artifact.
+
+    The form is `L > R`, `L >= R`, `R < L` or `R <= L` with a freshness-named bound `R`, and an age
+    side that carries both a now source and the artifact's timestamp field.
+    """
+    comparison = _top_level_comparison(disjunct)
+    if comparison is None:
+        return False
+    op, left, right = comparison
+    if op in (">", ">="):
+        bound, age = right, left
+    else:
+        bound, age = left, right
+    bound = _strip_balanced_parens(bound)
+    age = _strip_balanced_parens(age)
+    segments = _path_segments(bound)
+    if not segments or not _is_freshness_name(segments[-1]):
+        return False
+    texts = _age_side_texts(age, offset, bindings)
+    has_now = any(NOW_SOURCE_RE.search(text) for text, _at in texts)
+    if not has_now:
+        return False
+    for text, at in texts:
+        for match in FIELD_ACCESS_RE.finditer(text):
+            fields = _path_segments(match.group("fields"))[1:]
+            if (
+                fields
+                and fields[-1] in FRESHNESS_TIMESTAMP_FIELDS
+                and _root_closure(match.group("root"), at, bindings) & artifact_roots
+            ):
+                return True
+    return False
+
+
 def _condition_enforces_artifact_freshness(condition: str, offset: int, artifact_roots: set[str], bindings: _Bindings, depth: int = 0) -> bool:
     """True when some `||` branch alone rejects an expired artifact.
 
@@ -770,7 +881,11 @@ def _condition_enforces_artifact_freshness(condition: str, offset: int, artifact
         operands.extend(match.group("operand") for match in EXPIRED_LEFT_OPERAND_RE.finditer(text))
         if any(_operand_bound_to_artifact(operand, offset, artifact_roots, bindings) for operand in operands):
             return True
+        if _age_window_rejects(text, offset, artifact_roots, bindings):
+            return True
     return False
+
+
 
 
 def has_bounded_freshness(function: FnDef, before_offset: int | None = None, call: CallSite | None = None) -> bool:

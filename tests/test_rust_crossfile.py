@@ -2369,3 +2369,177 @@ def test_seed_keys_falls_back_on_crossing_ranges():
     ]
 
     assert _seed_keys(index, observations) == _reference_seed_keys(index, observations)
+
+
+def _age_identity():
+    return parse_rust_source(
+        "pub fn verify(bytes: &[u8], sig: &[u8]) -> bool {\n"
+        "    verifying_key.verify(bytes, sig).is_ok()\n"
+        "}\n",
+        "src/identity.rs",
+    )
+
+
+def _age_direct():
+    return direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/identity.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+
+
+def test_age_window_subtraction_check_emits_q7():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = now - msg.created;\n"
+        "    if age > MAX_AGE_SECS {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_age_window_inline_check_emits_q7():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    if Utc::now().timestamp() - msg.created > MAX_AGE {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_age_window_saturating_sub_check_emits_q7():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = now.saturating_sub(msg.created);\n"
+        "    if age >= MAX_AGE_WINDOW {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_age_window_literal_bound_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = now - msg.created;\n"
+        "    if age > 300 {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_age_window_unconnected_object_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, session: &Session, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = now - session.created;\n"
+        "    if age > MAX_AGE_SECS {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_age_window_without_now_source_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let age = msg.received - msg.created;\n"
+        "    if age > MAX_AGE_SECS {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_age_window_after_verify_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    identity::verify(msg.bytes, sig)?;\n"
+        "    let age = now - msg.created;\n"
+        "    if age > MAX_AGE_SECS {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    Ok(())\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_age_window_else_if_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8], strict: bool) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = now - msg.created;\n"
+        "    if strict {\n"
+        "        return Err(Error::Strict);\n"
+        "    } else if age > MAX_AGE_SECS {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_age_window_conjoined_condition_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8], strict: bool) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = now - msg.created;\n"
+        "    if age > MAX_AGE_SECS && strict {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
