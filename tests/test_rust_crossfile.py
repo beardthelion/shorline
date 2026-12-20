@@ -2925,3 +2925,402 @@ def test_helper_two_hops_remains_q6():
     )
     findings = run_rust_crossfile([identity, inner, caller], [_age_direct()])
     assert [item.class_name for item in findings] == ["Q6"]
+
+
+def _sig_direct(path, line):
+    return direct_finding(
+        "shl.rust.q6.ed25519_sign_longlived",
+        "Q6",
+        "ed25519",
+        path,
+        line,
+        function="signature",
+        severity="medium",
+    )
+
+
+def test_sign_side_linkage_twigpine_shape_emits_q7():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller_one = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller_one.rs",
+    )
+    caller_two = parse_rust_source(
+        "pub fn relay(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller_two.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    findings = run_rust_crossfile([sign, verifier, caller_one, caller_two], [direct])
+    classes = sorted(item.class_name for item in findings)
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert sorted(item.class_name for item in crossfile) == ["Q7", "Q7"]
+
+
+def test_sign_side_linkage_cfg_test_verifier_excluded_emits_q7():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    pub fn stale_verifier(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "        let input = build_input(&[\"@method\"], \"params\");\n"
+        "        key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "    }\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    findings = run_rust_crossfile([sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_sign_side_linkage_direct_q7_verifier_emits_q7():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub sig: Vec<u8> }\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    direct_q7 = CryptoObservation(
+        class_name="Q7",
+        algorithm="ed25519",
+        path="src/verify.rs",
+        line=4,
+        rule_id="shl.rust.q7.ed25519_bounded_verify",
+        function="signature",
+    )
+    findings = run_rust_crossfile([sign, verifier, caller], [direct, direct_q7])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_sign_side_linkage_nonce_only_emits_q7():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = push_nonce(nonce);\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_fresh(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_fresh() { return false; }\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 6)
+    findings = run_rust_crossfile([sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_sign_side_certificate_shape_remains_q6():
+    sign = parse_rust_source(
+        "pub fn build_cert_bytes(subject: &str, now: i64) -> Vec<u8> { vec![] }\n"
+        "pub fn sign_cert(keypair: &Keypair, subject: &str) -> Vec<u8> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let bytes = build_cert_bytes(subject, now);\n"
+        "    keypair.sign(&bytes).to_bytes().to_vec()\n"
+        "}\n",
+        "src/cert.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Cert { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub fn verify_cert(cert: &Cert, key: &VerifyingKey, subject: &str) -> bool {\n"
+        "    let bytes = build_cert_bytes(subject, cert.created);\n"
+        "    key.verify(&bytes, &cert.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn issue(keypair: &Keypair, subject: &str) -> Vec<u8> { cert::sign_cert(keypair, subject) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/cert.rs", 6)
+    findings = run_rust_crossfile([sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_shared_constructor_remains_q6():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    fresh = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub fn verify_fresh(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    if now.saturating_sub(sig.created) > MAX_AGE_SECS { return false; }\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/fresh.rs",
+    )
+    stale = parse_rust_source(
+        "pub struct Old { pub bytes: Vec<u8>, pub sig: Vec<u8> }\n"
+        "pub fn verify_stale(old: &Old, key: &VerifyingKey) -> bool {\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(&old.bytes, &old.sig).is_ok()\n"
+        "}\n",
+        "src/stale.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    findings = run_rust_crossfile([sign, fresh, stale, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_no_verifier_remains_q6():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    findings = run_rust_crossfile([sign, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_only_test_verifier_remains_q6():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n"
+        "#[cfg(test)]\n"
+        "mod tests {\n"
+        "    pub fn fresh_verifier(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "        if let Err(_e) = sig.check_created() { return false; }\n"
+        "        let input = build_input(&[\"@method\"], \"params\");\n"
+        "        key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "    }\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    findings = run_rust_crossfile([sign, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_without_freshness_value_remains_q6():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let params = String::from(\"fixed\");\n"
+        "    let input = build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 5)
+    findings = run_rust_crossfile([sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_verify_seed_keeps_existing_remains_q6():
+    verify_fn = parse_rust_source(
+        "pub fn verify_bytes(bytes: &[u8], sig: &[u8]) -> bool {\n"
+        "    verifying_key.verify(bytes, sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &[u8], sig: &[u8]) -> bool { verify::verify_bytes(msg, sig) }\n",
+        "src/caller.rs",
+    )
+    direct = direct_finding(
+        "shl.rust.q6.ed25519_verify_longlived",
+        "Q6",
+        "ed25519",
+        "src/verify.rs",
+        2,
+        function="signature",
+        severity="medium",
+    )
+    findings = run_rust_crossfile([verify_fn, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_error_adapter_constructor_remains_q6():
+    sign = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n"
+        "pub fn sign_request(keypair: &Keypair) -> Result<Vec<u8>, Error> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = Ok(()).map_err(|_e| build_input(&[], \"fallback\"))?;\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair).unwrap() }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 7)
+    findings = run_rust_crossfile([sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]

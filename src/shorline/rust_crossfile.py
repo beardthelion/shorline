@@ -1311,23 +1311,27 @@ def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymb
     return _helper_credit(function, call, index)
 
 
-def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None) -> tuple[str, str, str, str | None, _FunctionKey | None]:
+def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None) -> tuple[str, str, str, str | None, _FunctionKey | None, str | None]:
     if observation.class_name == "Q2":
-        return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"], None, None
+        return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"], None, None, None
     if observation.class_name == "Q7":
-        return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None
+        return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None, None
     if observation.class_name == "Q6":
         credited = False
         note = None
         helper_key = None
+        linked_note = None
         if index is not None:
+            linked_store = getattr(index, "_q6_linked", None) or {}
+            if observation in linked_store:
+                return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None, linked_store[observation]
             credited, note, helper_key = _freshness_credited(caller, call, index)
         elif call is not None:
             credited = has_bounded_freshness(caller, call.offset, call)
         if credited:
-            return "Q7", "medium", DEFAULT_SEVERITY["Q7"], note, helper_key
-        return "Q6", "medium", DEFAULT_SEVERITY["Q6"], None, None
-    return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low"), None, None
+            return "Q7", "medium", DEFAULT_SEVERITY["Q7"], note, helper_key, None
+        return "Q6", "medium", DEFAULT_SEVERITY["Q6"], None, None, None
+    return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low"), None, None, None
 
 
 def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Finding:
@@ -1336,7 +1340,7 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
     caller_symbol = index.symbol(event.caller)
     wrapper_symbol = index.symbol(event.wrapper)
     observation = event.observation
-    class_name, confidence, severity, helper_note, helper_key = _classification(caller, observation, event.call, index)
+    class_name, confidence, severity, helper_note, helper_key, linked_note = _classification(caller, observation, event.call, index)
     if class_name == "Q2":
         rule_id = "shl.rust.q2.crossfile_wrapper"
     elif class_name == "Q7":
@@ -1367,6 +1371,14 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
                 note=helper_note or "freshness enforced by a helper before verification",
             )
         )
+    if linked_note:
+        evidence.append(
+            Evidence(
+                source="D4",
+                location=f"{observation.path}:{observation.line}",
+                note=linked_note,
+            )
+        )
     return Finding(
         id=stable_finding_id(rule_id, path, observation.algorithm),
         rule_id=rule_id,
@@ -1387,16 +1399,213 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
     )
 
 
+
+
+def _signing_input_constructors(index: "RustSymbolIndex", key: _FunctionKey, call: CallSite) -> set[_FunctionKey]:
+    """Repo functions that build the signed bytes for a sign or verify call site."""
+    function = index.function(key)
+    masked = _mask_rust_without_macros(function.body_text)
+    error_spans = _error_adapter_spans(masked)
+    bindings = _Bindings(masked)
+    close = _call_close(masked, call.offset)
+    argument_text = _call_argument_text(function, call)
+    args = _split_top_level(argument_text) if argument_text else []
+    spans: list[tuple[int, int]] = []
+    if close is not None:
+        spans.append((call.offset, close))
+    seeds: list[str] = []
+    for arg in args:
+        root = _root_identifier(arg)
+        if root is None:
+            continue
+        if KEY_EXPRESSION_RE.search(arg) or _root_has_key_parts(root):
+            continue
+        seeds.append(root)
+    texts: list[tuple[int, int]] = []
+    for root in seeds:
+        binding = bindings.value_at(root, call.offset)
+        if binding is None:
+            continue
+        texts.append((binding.value_start, binding.value_end))
+        expression = bindings.text(binding)
+        alias = re.fullmatch(rf"{IDENTIFIER}", expression.strip())
+        if alias is not None and alias.group(0) != root:
+            second = bindings.value_at(alias.group(0), binding.start)
+            if second is not None:
+                texts.append((second.value_start, second.value_end))
+    constructors: set[_FunctionKey] = set()
+    for other in function.calls:
+        if any(start <= other.offset < end for start, end in spans + texts):
+            if any(s <= other.offset < e for s, e in error_spans):
+                continue
+            if _is_sign_input_use_name(other.name):
+                continue
+            constructors.update(index.resolve_call(key, other))
+    return constructors
+
+
+NOW_SOURCE_PARTS = {"Utc", "SystemTime", "Instant", "OffsetDateTime"}
+
+
+def _sign_call_on_line(index: "RustSymbolIndex", key: _FunctionKey, line: int) -> CallSite | None:
+    function = index.function(key)
+    for call in sorted(function.calls, key=lambda item: item.offset):
+        if call.line == line and call.name.startswith("sign"):
+            return call
+    return None
+
+
+def _verify_constructors_map(index: "RustSymbolIndex") -> dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]:
+    mapping: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]] = {}
+    for verifier_key in sorted(index._functions):
+        function = index.function(verifier_key)
+        for call in function.calls:
+            if not call.name.startswith("verify"):
+                continue
+            for constructor in _signing_input_constructors(index, verifier_key, call):
+                mapping.setdefault(constructor, []).append((verifier_key, call))
+    return mapping
+
+
+def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, observations: list[CryptoObservation]) -> bool:
+    credited, _note, _key = _freshness_credited(index.function(verifier_key), call, index)
+    if credited:
+        return True
+    function = index.function(verifier_key)
+    for observation in observations:
+        if observation.class_name != "Q7":
+            continue
+        if observation.path != function.path:
+            continue
+        if function.line <= observation.line <= function.end_line:
+            return True
+    return False
+
+
+def _raw_outside_and_interpolations(slice_text: str) -> tuple[str, list[str]]:
+    outside: list[str] = []
+    interpolations: list[str] = []
+    index = 0
+    length = len(slice_text)
+    while index < length:
+        char = slice_text[index]
+        if char == '"':
+            closing = index + 1
+            while closing < length:
+                if slice_text[closing] == "\\":
+                    closing += 2
+                    continue
+                if slice_text[closing] == '"':
+                    break
+                closing += 1
+            inner = slice_text[index + 1:closing]
+            for match in re.finditer(r"\{([A-Za-z_][A-Za-z0-9_]*)\}", inner):
+                interpolations.append(match.group(1))
+            index = closing + 1
+            continue
+        outside.append(char)
+        index += 1
+    return "".join(outside), interpolations
+
+
+def _walk_reaches_freshness(index: "RustSymbolIndex", key: _FunctionKey, call: CallSite) -> bool:
+    function = index.function(key)
+    masked = _mask_rust_without_macros(function.body_text)
+    bindings = _Bindings(masked)
+    argument_text = _call_argument_text(function, call)
+    args = _split_top_level(argument_text) if argument_text else []
+    roots: list[str] = []
+    if call.receiver:
+        root = _root_identifier(call.receiver)
+        if root and not (KEY_EXPRESSION_RE.search(call.receiver) or _root_has_key_parts(root)):
+            roots.append(root)
+    for arg in args:
+        root = _root_identifier(arg)
+        if root is None:
+            continue
+        if KEY_EXPRESSION_RE.search(arg) or _root_has_key_parts(root):
+            continue
+        roots.append(root)
+    texts: list[str] = []
+    visited: list[str] = []
+    seen: set[tuple[str, int]] = set()
+    pending: list[tuple[str, int]] = [(root, call.offset) for root in roots]
+    body = function.body_text
+    while pending and len(seen) < MAX_FRESHNESS_WALK:
+        current, at = pending.pop()
+        if (current, at) in seen:
+            continue
+        seen.add((current, at))
+        visited.append(current)
+        binding = bindings.value_at(current, at)
+        if binding is None:
+            continue
+        raw = body[binding.value_start:binding.value_end]
+        outside, interpolations = _raw_outside_and_interpolations(raw)
+        texts.append(outside)
+        for identifier in re.findall(rf"\b{IDENTIFIER}\b", outside):
+            if identifier in CONTROL_WORDS or identifier in {"mut", "ref"}:
+                continue
+            pending.append((identifier, binding.start))
+        for identifier in interpolations:
+            pending.append((identifier, binding.start))
+    for text in texts:
+        if NOW_SOURCE_RE.search(text):
+            return True
+    pool: list[str] = list(visited)
+    for text in texts:
+        pool.extend(re.findall(rf"\b{IDENTIFIER}\b", text))
+    for identifier in pool:
+        if "nonce" in identifier.lower():
+            return True
+    return False
+
+
+def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observation: CryptoObservation, observations: list[CryptoObservation], verify_map: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]) -> tuple[bool, str]:
+    call = _sign_call_on_line(index, seed_key, observation.line)
+    if call is None:
+        return False, ""
+    constructors = _signing_input_constructors(index, seed_key, call)
+    if not constructors:
+        return False, ""
+    verifier_names: list[str] = []
+    for constructor in sorted(constructors):
+        verifiers = verify_map.get(constructor, [])
+        if not verifiers:
+            return False, ""
+        for verifier_key, verifier_call in verifiers:
+            if not _verifier_fresh(index, verifier_key, verifier_call, observations):
+                return False, ""
+            verifier_names.append(f"{index.symbol(verifier_key).full_path} at {index.function(verifier_key).path}:{verifier_call.line}")
+    if not _walk_reaches_freshness(index, seed_key, call):
+        return False, ""
+    constructor_names = ", ".join(sorted({index.symbol(c).full_path for c in constructors}))
+    note = (
+        f"signed bytes built by {constructor_names}; every in-repo verifier "
+        f"({'; '.join(sorted(set(verifier_names)))}) rejects stale signatures before verification"
+    )
+    return True, note
+
+
 def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[Finding]:
     seeds = _seed_keys(index, observations)
     if not seeds:
         return []
+    linked: dict[CryptoObservation, str] = {}
+    verify_map = _verify_constructors_map(index)
+    for seed_key, observation in seeds:
+        if observation.class_name != "Q6":
+            continue
+        ok, note = _linked_sign_seed(index, seed_key, observation, observations, verify_map)
+        if ok:
+            linked[observation] = note
+    index._q6_linked = linked
     events = _propagation_events(index, seeds)
     direct_keys = _direct_keys(observations)
     selected: dict[tuple[str, str, int, str], _PropagationEvent] = {}
     for event in events:
         caller = index.function(event.caller)
-        class_name, _confidence, _severity, _helper_note, _helper_key = _classification(caller, event.observation, event.call, index)
+        class_name, _confidence, _severity, _helper_note, _helper_key, _linked_note = _classification(caller, event.observation, event.call, index)
         key = (_rule_family(class_name), event.call.path, event.call.line, event.observation.algorithm)
         if key in direct_keys:
             continue

@@ -1,0 +1,69 @@
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_sign_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/cert.rs"
+line = 6
+
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_sign_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/shared.rs"
+line = 8
+
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_sign_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/none_sign.rs"
+line = 8
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/cert_caller.rs"
+line = 1
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/shared_caller.rs"
+line = 1
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/none_caller.rs"
+line = 1
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/cert_caller.rs"
+line = 1
+lookalike = "crate::cert::sign_cert"
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/shared_caller.rs"
+line = 1
+lookalike = "crate::shared::sign_request"
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/none_caller.rs"
+line = 1
+lookalike = "crate::none_sign::sign_unsigned"
+
+[[expect]]
+rule_id = "shl.rust.q7.ed25519_bounded_verify"
+class = "Q7"
+algorithm = "ed25519"
+path = "src/shared_verify.rs"
+line = 7
