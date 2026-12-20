@@ -1,0 +1,96 @@
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_verify_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/identity.rs"
+line = 4
+
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip_after.rs"
+line = 2
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/gossip_after.rs"
+line = 2
+lookalike = "crate::identity::verify"
+
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip_branch.rs"
+line = 5
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/gossip_branch.rs"
+line = 5
+lookalike = "crate::identity::verify"
+
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip_discard.rs"
+line = 3
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/gossip_discard.rs"
+line = 3
+lookalike = "crate::identity::verify"
+
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip_ok.rs"
+line = 3
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/gossip_ok.rs"
+line = 3
+lookalike = "crate::identity::verify"
+
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip_unconnected.rs"
+line = 3
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/gossip_unconnected.rs"
+line = 3
+lookalike = "crate::identity::verify"
+
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/gossip_optional.rs"
+line = 3
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/gossip_optional.rs"
+line = 3
+lookalike = "crate::identity::verify"

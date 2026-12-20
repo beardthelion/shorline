@@ -888,6 +888,226 @@ def _condition_enforces_artifact_freshness(condition: str, offset: int, artifact
 
 
 
+HELPER_KEY_ROOT_PARTS = {"key", "vk", "pubkey", "kp", "keypair", "signer"}
+
+
+def _root_has_key_parts(root: str) -> bool:
+    return any(part in HELPER_KEY_ROOT_PARTS for part in root.split("_"))
+
+
+def _connected_artifact_identifiers(function: FnDef, call: CallSite, bindings: _Bindings) -> set[str]:
+    argument_text = _call_argument_text(function, call)
+    arguments = _split_top_level(argument_text) if argument_text else []
+    parts: list[str] = []
+    if call.receiver:
+        parts.append(call.receiver)
+    parts.extend(arguments)
+    roots: list[str] = []
+    for part in parts:
+        root = _root_identifier(part)
+        if root is None:
+            continue
+        if KEY_EXPRESSION_RE.search(part) or _root_has_key_parts(root):
+            continue
+        roots.append(root)
+    connected: set[str] = set()
+    pending: list[tuple[str, int]] = [(root, call.offset) for root in roots]
+    seen: set[tuple[str, int]] = set()
+    while pending and len(seen) < MAX_FRESHNESS_WALK:
+        current, at = pending.pop()
+        if (current, at) in seen:
+            continue
+        seen.add((current, at))
+        connected.add(current)
+        binding = bindings.value_at(current, at)
+        if binding is None:
+            continue
+        expression = bindings.text(binding)
+        for identifier in re.findall(rf"\b{IDENTIFIER}\b", expression):
+            if identifier in CONTROL_WORDS or identifier in {"mut", "ref"}:
+                continue
+            pending.append((identifier, binding.start))
+    return connected
+
+
+def _brace_chain(masked: str, position: int) -> list[int]:
+    chain: list[int] = []
+    current = position
+    while True:
+        pairs, owners = _brace_owners(masked, [current])
+        owner = owners[current]
+        if owner is None or owner == current:
+            return chain
+        chain.append(owner)
+        current = owner
+
+
+def _brace_is_loopish(masked: str, open_pos: int) -> bool:
+    preceding = masked[max(0, open_pos - 40):open_pos]
+    if re.search(r"\b(for|while|loop)\b[^;{}]*$", preceding):
+        return True
+    if "|" in preceding[-8:]:
+        return True
+    if re.search(r"\belse\b[^;{}]*$", preceding):
+        return True
+    return False
+
+
+def _skip_adapters(masked: str, position: int) -> int:
+    pos = position
+    pairs = _delimiter_pairs(masked)
+    while True:
+        match = re.match(r"\s*\.\s*(?:map_err|context|with_context)\s*\(", masked[pos:])
+        if not match:
+            return pos
+        open_paren = pos + match.end() - 1
+        close = pairs.get(open_paren)
+        if close is None:
+            return pos
+        pos = close + 1
+
+
+def _call_close(masked: str, offset: int) -> int | None:
+    cursor = offset
+    while cursor < len(masked) and masked[cursor] != "(":
+        if masked[cursor] in ";{}":
+            return None
+        cursor += 1
+    if cursor >= len(masked):
+        return None
+    pairs = _delimiter_pairs(masked)
+    close = pairs.get(cursor)
+    if close is None or close >= len(masked):
+        return None
+    return close
+
+
+def _statement_bounds(masked: str, position: int) -> tuple[int, int]:
+    start = max(masked.rfind(";", 0, position), masked.rfind("{", 0, position), masked.rfind("}", 0, position)) + 1
+    end = masked.find(";", position)
+    if end == -1:
+        end = len(masked)
+    return start, end
+
+
+def _helper_block_top_level_return(masked: str, block_open: int, pairs: dict[int, int]) -> bool:
+    close = pairs.get(block_open)
+    if close is None:
+        close = len(masked)
+    inside = masked[block_open + 1:close]
+    for match in re.finditer(r"\breturn\b", inside):
+        position = block_open + 1 + match.start()
+        _, owners = _brace_owners(masked, [position])
+        if owners[position] == block_open:
+            return True
+    return False
+
+
+def _helper_body_fresh(helper: FnDef, roots: set[str]) -> bool:
+    masked = _mask_rust_without_macros(helper.body_text)
+    conditions = _rejecting_if_conditions(masked)
+    if not conditions:
+        return False
+    bindings = _Bindings(masked)
+    return any(
+        _condition_enforces_artifact_freshness(condition, offset, roots, bindings)
+        for offset, condition in conditions
+    )
+
+
+def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") -> tuple[bool, str, _FunctionKey | None]:
+    before = call.offset
+    body = function.body_text[:before]
+    masked = _mask_rust_without_macros(body)
+    full = _mask_rust_without_macros(function.body_text)
+    pairs_full = _delimiter_pairs(full)
+    bindings = _Bindings(masked)
+    connected = _connected_artifact_identifiers(function, call, bindings)
+    if not connected:
+        return False, "", None
+    verify_chain = set(_brace_chain(full, call.offset))
+    caller_key = _function_key(function)
+    for other in function.calls:
+        if other.offset >= before or other.offset == call.offset:
+            continue
+        close = _call_close(masked, other.offset)
+        if close is None:
+            continue
+        semicolon = masked.find(";", close)
+        if semicolon == -1:
+            semicolon = len(masked)
+        statement_end = semicolon + 1
+        start, _end = _statement_bounds(masked, other.offset)
+        statement = masked[start:statement_end]
+        head = masked[start:other.offset]
+        after_adapters = _skip_adapters(masked, close + 1)
+        shape = None
+        if re.match(r"\s*\?\s*;", masked[after_adapters:statement_end]):
+            shape = "a"
+        elif re.search(r"if\s+let\s+Err\s*\([^)]*\)\s*=\s*(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?$", head):
+            shape = "b"
+        elif re.match(r"\s*\.\s*is_err\s*\(\s*\)\s*\{", masked[close + 1:statement_end]) and re.fullmatch(r"if\s+(?:[A-Za-z_][A-Za-z0-9_]*\s*\.\s*)?", head.lstrip()):
+            shape = "c"
+        if shape is None:
+            continue
+        if re.search(r"\blet\s+_\s*=", statement) or ".ok()" in statement or ".unwrap_or(" in statement or re.search(r"\bmatch\b", statement):
+            continue
+        if shape == "a" and re.search(r"[=;{}]", head):
+            continue
+        chain = _brace_chain(full, other.offset)
+        if not verify_chain.issuperset(chain):
+            continue
+        if any(_brace_is_loopish(full, brace) for brace in chain):
+            continue
+        if shape in ("b", "c"):
+            if _follows_else(masked, start):
+                continue
+            brace_open = masked.find("{", close)
+            if brace_open == -1 or brace_open >= statement_end:
+                continue
+            if not _helper_block_top_level_return(masked, brace_open, pairs_full):
+                continue
+        roots: list[str] = []
+        if other.receiver:
+            root = _root_identifier(other.receiver)
+            if root:
+                roots.append(root)
+        argument_text = _call_argument_text(function, other)
+        helper_args = _split_top_level(argument_text) if argument_text else []
+        for arg in helper_args:
+            root = _root_identifier(arg)
+            if root:
+                roots.append(root)
+        if not any(root in connected for root in roots):
+            continue
+        resolved = index.resolve_call(caller_key, other)
+        if not resolved and other.receiver:
+            matches = [
+                key for key in index._functions
+                if index._functions[key].name == other.name and index._functions[key].impl_type
+            ]
+            if len(matches) == 1:
+                resolved = matches
+        if len(resolved) != 1:
+            continue
+        helper = index.function(resolved[0])
+        if other.receiver and _root_identifier(other.receiver) in connected:
+            helper_roots = {"self"}
+        else:
+            helper_roots = set()
+            for position, arg in enumerate(helper_args):
+                root = _root_identifier(arg)
+                if root is not None and root in connected and position < len(helper.params):
+                    helper_roots.add(helper.params[position][0])
+            if not helper_roots:
+                continue
+        if not _helper_body_fresh(helper, helper_roots):
+            continue
+        note = f"freshness enforced by helper {index.symbol(resolved[0]).full_path} before verification"
+        return True, note, resolved[0]
+    return False, "", None
+
+
 def has_bounded_freshness(function: FnDef, before_offset: int | None = None, call: CallSite | None = None) -> bool:
     body = function.body_text if before_offset is None else function.body_text[:before_offset]
     masked = _mask_rust_without_macros(body)
@@ -1083,16 +1303,31 @@ def _propagation_events(index: RustSymbolIndex, seeds: list[tuple[_FunctionKey, 
     ))
 
 
-def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None) -> tuple[str, str, str]:
+def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymbolIndex") -> tuple[bool, str, _FunctionKey | None]:
+    if call is None:
+        return has_bounded_freshness(function), "", None
+    if has_bounded_freshness(function, call.offset, call):
+        return True, "", None
+    return _helper_credit(function, call, index)
+
+
+def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None) -> tuple[str, str, str, str | None, _FunctionKey | None]:
     if observation.class_name == "Q2":
-        return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"]
+        return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"], None, None
     if observation.class_name == "Q7":
-        return "Q7", "medium", DEFAULT_SEVERITY["Q7"]
+        return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None
     if observation.class_name == "Q6":
-        if has_bounded_freshness(caller, call.offset if call is not None else None, call):
-            return "Q7", "medium", DEFAULT_SEVERITY["Q7"]
-        return "Q6", "medium", DEFAULT_SEVERITY["Q6"]
-    return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low")
+        credited = False
+        note = None
+        helper_key = None
+        if index is not None:
+            credited, note, helper_key = _freshness_credited(caller, call, index)
+        elif call is not None:
+            credited = has_bounded_freshness(caller, call.offset, call)
+        if credited:
+            return "Q7", "medium", DEFAULT_SEVERITY["Q7"], note, helper_key
+        return "Q6", "medium", DEFAULT_SEVERITY["Q6"], None, None
+    return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low"), None, None
 
 
 def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Finding:
@@ -1101,7 +1336,7 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
     caller_symbol = index.symbol(event.caller)
     wrapper_symbol = index.symbol(event.wrapper)
     observation = event.observation
-    class_name, confidence, severity = _classification(caller, observation, event.call)
+    class_name, confidence, severity, helper_note, helper_key = _classification(caller, observation, event.call, index)
     if class_name == "Q2":
         rule_id = "shl.rust.q2.crossfile_wrapper"
     elif class_name == "Q7":
@@ -1123,6 +1358,15 @@ def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Fin
             note=f"wrapper definition inherits {observation.class_name}/{observation.algorithm} from {source} at {observation.path}:{observation.line}",
         ),
     ]
+    if helper_key is not None:
+        helper_def = index.function(helper_key)
+        evidence.append(
+            Evidence(
+                source="D4",
+                location=f"{helper_def.path}:{helper_def.line}",
+                note=helper_note or "freshness enforced by a helper before verification",
+            )
+        )
     return Finding(
         id=stable_finding_id(rule_id, path, observation.algorithm),
         rule_id=rule_id,
@@ -1152,7 +1396,7 @@ def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoO
     selected: dict[tuple[str, str, int, str], _PropagationEvent] = {}
     for event in events:
         caller = index.function(event.caller)
-        class_name, _confidence, _severity = _classification(caller, event.observation, event.call)
+        class_name, _confidence, _severity, _helper_note, _helper_key = _classification(caller, event.observation, event.call, index)
         key = (_rule_family(class_name), event.call.path, event.call.line, event.observation.algorithm)
         if key in direct_keys:
             continue

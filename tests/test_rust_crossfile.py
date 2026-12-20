@@ -2543,3 +2543,385 @@ def test_age_window_conjoined_condition_remains_q6():
     )
     findings = run_rust_crossfile([identity, caller], [_age_direct()])
     assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_if_let_err_before_verify_emits_q7():
+    identity = _age_identity()
+    sig = parse_rust_source(
+        "pub struct Sig { pub components: Vec<String>, pub signature_bytes: Vec<u8>, pub created: i64 }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), Error> {\n"
+        "        const MAX_AGE_SECS: i64 = 300;\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/sig.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(input: &str, verifying_key: &VerifyingKey) {\n"
+        "    let sig = match sig::Sig::parse(input) { Ok(s) => s, Err(_) => return resp() };\n"
+        "    if let Err(e) = sig.check_created() { return resp(); }\n"
+        "    let bytes = build_bytes(&sig.components);\n"
+        "    let sig_array = sig.signature_bytes.clone();\n"
+        "    identity::verify(&verifying_key, bytes.as_bytes(), &sig_array)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, sig, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_helper_question_mark_before_verify_emits_q7():
+    identity = _age_identity()
+    msg = parse_rust_source(
+        "pub struct Msg { pub expires_at: i64 }\n"
+        "impl Msg {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/msg.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.check_fresh()?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, msg, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_helper_map_err_adapter_before_verify_emits_q7():
+    identity = _age_identity()
+    msg = parse_rust_source(
+        "pub struct Msg { pub expires_at: i64 }\n"
+        "impl Msg {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/msg.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.check_fresh().map_err(Error::from)?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, msg, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_helper_is_err_block_before_verify_emits_q7():
+    identity = _age_identity()
+    msg = parse_rust_source(
+        "pub struct Msg { pub expires_at: i64 }\n"
+        "impl Msg {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/msg.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    if msg.check_fresh().is_err() {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, msg, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def test_free_function_helper_before_verify_emits_q7():
+    identity = _age_identity()
+    msgmod = parse_rust_source(
+        "pub struct Msg { pub exp: i64 }\n"
+        "pub fn ensure_fresh(m: &Msg) -> Result<(), Error> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    if m.exp < now {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    Ok(())\n"
+        "}\n",
+        "src/msg.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    ensure_fresh(msg)?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, msgmod, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q7"]
+
+
+def _fresh_msg_module():
+    return parse_rust_source(
+        "pub struct Msg { pub expires_at: i64, pub exp: Option<i64> }\n"
+        "impl Msg {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/msg.rs",
+    )
+
+
+def test_helper_after_verify_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    identity::verify(msg.bytes, sig)?;\n"
+        "    msg.check_fresh()?;\n"
+        "    Ok(())\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _fresh_msg_module(), caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_inside_branch_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8], strict: bool) -> Result<()> {\n"
+        "    if strict {\n"
+        "        msg.check_fresh()?;\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _fresh_msg_module(), caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_discarded_result_remains_q6():
+    identity = _age_identity()
+    caller_one = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let _ = msg.check_fresh();\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _fresh_msg_module(), caller_one], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+    caller_two = parse_rust_source(
+        "pub fn other(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.check_fresh().ok();\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _fresh_msg_module(), caller_two], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_non_rejecting_remains_q6():
+    identity = _age_identity()
+    log = parse_rust_source(
+        "pub struct Msg { pub expires_at: i64 }\n"
+        "impl Msg {\n"
+        "    pub fn note_fresh(&self) {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            log::warn!(\"stale\");\n"
+        "        }\n"
+        "    }\n"
+        "}\n",
+        "src/msg.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.note_fresh();\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, log, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+    flag = parse_rust_source(
+        "pub struct Other { pub expires_at: i64 }\n"
+        "impl Other {\n"
+        "    pub fn is_fresh(&self) -> bool {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        self.expires_at > now\n"
+        "    }\n"
+        "}\n",
+        "src/flag.rs",
+    )
+    caller_two = parse_rust_source(
+        "pub fn other(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.is_fresh();\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, flag, caller_two], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_unconnected_object_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, session: &Session, sig: &[u8]) -> Result<()> {\n"
+        "    session.check_fresh()?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _fresh_msg_module(), caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_key_record_remains_q6():
+    identity = _age_identity()
+    record = parse_rust_source(
+        "pub struct KeyRecord { pub expires_at: i64 }\n"
+        "impl KeyRecord {\n"
+        "    pub fn check_expiry(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/keyrecord.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, verifying_key_record: &KeyRecord, sig: &[u8]) -> Result<()> {\n"
+        "    verifying_key_record.check_expiry()?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, record, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_ambiguous_method_name_remains_q6():
+    identity = _age_identity()
+    first = parse_rust_source(
+        "pub struct A { pub expires_at: i64 }\n"
+        "impl A {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/first.rs",
+    )
+    second = parse_rust_source(
+        "pub struct B { pub expires_at: i64 }\n"
+        "impl B {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/second.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.check_fresh()?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, first, second, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_optional_exp_remains_q6():
+    identity = _age_identity()
+    optional = parse_rust_source(
+        "pub struct Token { pub exp: Option<i64> }\n"
+        "impl Token {\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if let Some(exp) = self.exp {\n"
+        "            if exp < now {\n"
+        "                return Err(Error::Stale);\n"
+        "            }\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/token.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(token: &Token, sig: &[u8]) -> Result<()> {\n"
+        "    token.check_fresh()?;\n"
+        "    identity::verify(token.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, optional, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
+
+
+def test_helper_two_hops_remains_q6():
+    identity = _age_identity()
+    inner = parse_rust_source(
+        "pub struct Token { pub exp: i64 }\n"
+        "impl Token {\n"
+        "    fn inner_check(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.exp < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "    pub fn check_fresh(&self) -> Result<(), Error> {\n"
+        "        self.inner_check()?;\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/token.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(token: &Token, sig: &[u8]) -> Result<()> {\n"
+        "    token.check_fresh()?;\n"
+        "    identity::verify(token.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, inner, caller], [_age_direct()])
+    assert [item.class_name for item in findings] == ["Q6"]
