@@ -1437,7 +1437,7 @@ def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymb
     return result
 
 
-def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None, memo: dict | None = None) -> tuple[str, str, str, str | None, _FunctionKey | None, str | None]:
+def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None, memo: dict | None = None, linked: dict | None = None) -> tuple[str, str, str, str | None, _FunctionKey | None, str | None]:
     if observation.class_name == "Q2":
         return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"], None, None, None
     if observation.class_name == "Q7":
@@ -1448,7 +1448,7 @@ def _classification(caller: FnDef, observation: CryptoObservation, call: CallSit
         helper_key = None
         linked_note = None
         if index is not None:
-            linked_store = getattr(index, "_q6_linked", None) or {}
+            linked_store = linked if linked is not None else {}
             if observation in linked_store:
                 return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None, linked_store[observation]
             credited, note, helper_key, _credited_roots = _freshness_credited(caller, call, index, memo)
@@ -1460,13 +1460,13 @@ def _classification(caller: FnDef, observation: CryptoObservation, call: CallSit
     return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low"), None, None, None
 
 
-def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent, memo: dict | None = None) -> Finding:
+def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent, memo: dict | None = None, linked: dict | None = None) -> Finding:
     caller = index.function(event.caller)
     wrapper = index.function(event.wrapper)
     caller_symbol = index.symbol(event.caller)
     wrapper_symbol = index.symbol(event.wrapper)
     observation = event.observation
-    class_name, confidence, severity, helper_note, helper_key, linked_note = _classification(caller, observation, event.call, index, memo)
+    class_name, confidence, severity, helper_note, helper_key, linked_note = _classification(caller, observation, event.call, index, memo, linked)
     if class_name == "Q2":
         rule_id = "shl.rust.q2.crossfile_wrapper"
     elif class_name == "Q7":
@@ -1674,7 +1674,7 @@ def _walk_reaches_freshness(index: "RustSymbolIndex", key: _FunctionKey, call: C
     for text in texts:
         pool.extend(re.findall(rf"\b{IDENTIFIER}\b", text))
     for identifier in pool:
-        if "nonce" in identifier.lower():
+        if identifier.lower() in {"nonce", "nonces"}:
             return True
     return False
 
@@ -1779,7 +1779,6 @@ def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoO
         ok, note = _linked_sign_seed(index, seed_key, observation, observations, verify_map, freshness_memo)
         if ok:
             linked[observation] = note
-    index._q6_linked = linked
     events = _propagation_events(index, seeds)
     direct_keys = _direct_keys(observations)
     selected: dict[tuple[str, str, int, str], _PropagationEvent] = {}
@@ -1791,7 +1790,7 @@ def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoO
         existing = selected.get(key)
         if existing is None or (event.depth, index.symbol(event.wrapper).full_path) < (existing.depth, index.symbol(existing.wrapper).full_path):
             selected[key] = event
-    findings = [_finding_from_event(index, selected[key], freshness_memo) for key in sorted(selected)]
+    findings = [_finding_from_event(index, selected[key], freshness_memo, linked) for key in sorted(selected)]
     return sorted(findings, key=lambda item: (item.primary_path(), item.primary_line(), item.class_name, item.algorithm, item.rule_id))
 
 

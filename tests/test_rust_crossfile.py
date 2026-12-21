@@ -3768,3 +3768,45 @@ def test_rejecting_ok_or_question_helper_emits_q7():
     findings = run_rust_crossfile([identity, helper, caller], [_age_direct()])
     crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
     assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_nonces_seen_ledger_does_not_link_remains_q6():
+    ledger_mod = parse_rust_source(
+        "pub struct Ledger { pub nonces_seen: Vec<u64> }\n",
+        "src/ledger.rs",
+    )
+    sign = parse_rust_source(
+        "pub fn build_input_u64(value: u64) -> String { String::new() }\n"
+        "pub fn sign_ref(ledger: &Ledger, keypair: &Keypair) -> Vec<u8> {\n"
+        "    let seen = ledger.nonces_seen.len();\n"
+        "    let input = build_input_u64(seen as u64);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_ref(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = build_input_u64(sig.created as u64);\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(ledger: &Ledger, keypair: &Keypair) -> Vec<u8> { sign::sign_ref(ledger, keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 5)
+    findings = run_rust_crossfile([ledger_mod, sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
