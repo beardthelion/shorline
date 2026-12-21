@@ -228,4 +228,6 @@ tough: identical before and after, 29 findings, same IDs, classes and gating, ex
 
 Finding count: the Twigpine total moves from 138 to 144. Per-file merged findings that contain both a Q6 event and a moved Q7 event split into two findings, because the stable ID includes the rule ID and the rule ID changes with the class. This is the expected split of merged findings, not new detections; the union of distinct call sites is unchanged.
 
-Wall clock: Twigpine scans in 61.9 s before the changes and 53.3 s after them on a quiet machine. The helper-credit scan cost is bounded: five callers with 200 statement pairs before the verify call scan in 1.8 s, 400 in 5.9 s and 800 in 19.0 s, and the delimiter-pair and brace-owner structures are computed once per function.
+Wall clock, run back to back on the same machine: Twigpine scans in 50.3 s with shorline 0.4.1 and 48.6 s with these changes. The helper-credit scan cost is bounded: five callers with 200 statement pairs before the verify call scan in 1.8 s, 400 in 5.9 s and 800 in 19.0 s, and the delimiter-pair and brace-owner structures are computed once per function.
+
+Known limit: sign-side linkage only sees verifiers in the scanned code. A long-lived signer that builds its bytes with the same non-generic function as a fresh in-repo verifier, while the signer's real verifier lives in another repository, would be classified Q7. Generic byte builders and verifiers that build bytes from an object other than the one they checked do not link. None of the three targets has this shape.
