@@ -491,3 +491,26 @@ def test_scan_rust_tree_skips_excluded_paths_before_parsing(tmp_path):
     files = scan_rust_tree(tmp_path, excluded=lambda path: path.startswith("vendor_src/"))
 
     assert [item.path for item in files] == ["lib.rs"]
+
+
+def test_function_generics_are_parsed_with_bounds_lifetimes_and_impl_generics():
+    source = '''fn canonical<T: Serialize>(v: &T) -> Vec<u8> { Vec::new() }
+
+fn f<'a, T>(x: &'a T) {}
+
+impl<S> Holder<S> {
+    fn keep(&self, s: &S) {}
+}
+
+impl<T> Boxed<T> {
+    fn generic_method(&self) {}
+}
+'''
+
+    parsed = parse_rust_source(source, "src/generics.rs")
+    functions = {function.name: function for function in parsed.functions}
+
+    assert functions["canonical"].generics == ("T",)
+    assert functions["f"].generics == ("T",)
+    assert functions["keep"].generics == ("S",)
+    assert functions["generic_method"].generics == ("T",)

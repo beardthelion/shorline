@@ -1097,7 +1097,7 @@ def _helper_body_fresh(helper: FnDef, roots: set[str]) -> bool:
     )
 
 
-def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") -> tuple[bool, str, _FunctionKey | None]:
+def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") -> tuple[bool, str, _FunctionKey | None, frozenset[str]]:
     before = call.offset
     body = function.body_text[:before]
     masked = _mask_rust_without_macros(body)
@@ -1106,7 +1106,7 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
     bindings = _Bindings(masked)
     connected = _connected_artifact_identifiers(function, call, bindings)
     if not connected:
-        return False, "", None
+        return False, "", None, frozenset()
     brace_opens = [match.start() for match in re.finditer(r"\{", full)]
     return_positions = [match.start() for match in re.finditer(r"\breturn\b", full)]
     owners_all_positions = brace_opens + return_positions + [call.offset] + [other.offset for other in function.calls]
@@ -1198,26 +1198,35 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
         if not _helper_body_fresh(helper, helper_roots):
             continue
         note = f"freshness enforced by helper {index.symbol(resolved[0]).full_path} before verification"
-        return True, note, resolved[0]
-    return False, "", None
+        credited_roots = frozenset(root for root in roots if root in connected)
+        return True, note, resolved[0], credited_roots
+    return False, "", None, frozenset()
 
 
 def has_bounded_freshness(function: FnDef, before_offset: int | None = None, call: CallSite | None = None) -> bool:
+    credited, _roots = has_bounded_freshness_roots(function, before_offset, call)
+    return credited
+
+
+def has_bounded_freshness_roots(function: FnDef, before_offset: int | None = None, call: CallSite | None = None) -> tuple[bool, frozenset[str]]:
     body = function.body_text if before_offset is None else function.body_text[:before_offset]
     masked = _mask_rust_without_macros(body)
     if not FRESHNESS_RE.search(masked):
-        return False
+        return False, frozenset()
     conditions = _rejecting_if_conditions(masked)
     if not conditions:
-        return False
+        return False, frozenset()
     bindings = _Bindings(masked)
     artifact_roots = _artifact_roots(bindings, _call_argument_text(function, call), call)
     if not artifact_roots:
-        return False
-    return any(
+        return False, frozenset()
+    credited = any(
         _condition_enforces_artifact_freshness(condition, offset, artifact_roots, bindings)
         for offset, condition in conditions
     )
+    if credited:
+        return True, frozenset(artifact_roots)
+    return False, frozenset()
 
 
 def _observations(items: Iterable[object]) -> list[CryptoObservation]:
@@ -1397,17 +1406,20 @@ def _propagation_events(index: RustSymbolIndex, seeds: list[tuple[_FunctionKey, 
     ))
 
 
-def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymbolIndex", memo: dict | None = None) -> tuple[bool, str, _FunctionKey | None]:
+def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymbolIndex", memo: dict | None = None) -> tuple[bool, str, _FunctionKey | None, frozenset[str]]:
     if memo is not None and call is not None:
         key = (_function_key(function), call.offset)
         if key in memo:
             return memo[key]
     if call is None:
-        result = (has_bounded_freshness(function), "", None)
-    elif has_bounded_freshness(function, call.offset, call):
-        result = (True, "", None)
+        credited = has_bounded_freshness(function)
+        result = (credited, "", None, frozenset())
     else:
-        result = _helper_credit(function, call, index)
+        credited_inline, inline_roots = has_bounded_freshness_roots(function, call.offset, call)
+        if credited_inline:
+            result = (True, "", None, inline_roots)
+        else:
+            result = _helper_credit(function, call, index)
     if memo is not None and call is not None:
         memo[(_function_key(function), call.offset)] = result
     return result
@@ -1427,7 +1439,7 @@ def _classification(caller: FnDef, observation: CryptoObservation, call: CallSit
             linked_store = getattr(index, "_q6_linked", None) or {}
             if observation in linked_store:
                 return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None, linked_store[observation]
-            credited, note, helper_key = _freshness_credited(caller, call, index, memo)
+            credited, note, helper_key, _credited_roots = _freshness_credited(caller, call, index, memo)
         elif call is not None:
             credited = has_bounded_freshness(caller, call.offset, call)
         if credited:
@@ -1569,19 +1581,11 @@ def _verify_constructors_map(index: "RustSymbolIndex", memo: dict | None = None)
     return mapping
 
 
-def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, observations: list[CryptoObservation], memo: dict | None = None) -> bool:
-    credited, _note, _key = _freshness_credited(index.function(verifier_key), call, index, memo)
+def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, observations: list[CryptoObservation], memo: dict | None = None) -> tuple[bool, frozenset[str]]:
+    credited, _note, _key, roots = _freshness_credited(index.function(verifier_key), call, index, memo)
     if credited:
-        return True
-    function = index.function(verifier_key)
-    for observation in observations:
-        if observation.class_name != "Q7":
-            continue
-        if observation.path != function.path:
-            continue
-        if function.line <= observation.line <= function.end_line:
-            return True
-    return False
+        return True, roots
+    return False, frozenset()
 
 
 def _raw_outside_and_interpolations(slice_text: str) -> tuple[str, list[str]]:
@@ -1663,6 +1667,63 @@ def _walk_reaches_freshness(index: "RustSymbolIndex", key: _FunctionKey, call: C
     return False
 
 
+def _verifier_roots_reach_constructor(index: "RustSymbolIndex", verifier_key: _FunctionKey, verifier_call: CallSite, constructor: _FunctionKey, credited_roots: frozenset[str]) -> bool:
+    if not credited_roots:
+        return False
+    function = index.function(verifier_key)
+    masked = _mask_rust_without_macros(function.body_text)
+    bindings = _Bindings(masked)
+    for other in function.calls:
+        resolved = index.resolve_call(verifier_key, other)
+        if constructor not in resolved:
+            continue
+        argument_text = _call_argument_text(function, other)
+        args = _split_top_level(argument_text) if argument_text else []
+        roots: list[str] = []
+        if other.receiver:
+            root = _root_identifier(other.receiver)
+            if root and not (KEY_EXPRESSION_RE.search(other.receiver) or _root_has_key_parts(root)):
+                roots.append(root)
+        for arg in args:
+            root = _root_identifier(arg)
+            if root is None:
+                continue
+            if KEY_EXPRESSION_RE.search(arg) or _root_has_key_parts(root):
+                continue
+            roots.append(root)
+        reached: set[str] = set()
+        pending: list[tuple[str, int]] = [(root, other.offset) for root in roots]
+        seen: set[tuple[str, int]] = set()
+        while pending and len(seen) < MAX_FRESHNESS_WALK:
+            current, at = pending.pop()
+            if (current, at) in seen:
+                continue
+            seen.add((current, at))
+            reached.add(current)
+            binding = bindings.value_at(current, at)
+            if binding is None:
+                continue
+            expression = bindings.text(binding)
+            for identifier in re.findall(rf"\b{IDENTIFIER}\b", expression):
+                if identifier in CONTROL_WORDS or identifier in {"mut", "ref"}:
+                    continue
+                pending.append((identifier, binding.start))
+        if reached & set(credited_roots):
+            return True
+    return False
+
+
+def _constructor_is_generic(index: "RustSymbolIndex", constructor: _FunctionKey) -> bool:
+    function = index.function(constructor)
+    for _name, type_text in function.params:
+        if "impl " in type_text or "dyn " in type_text:
+            return True
+        for generic in function.generics:
+            if re.search(rf"\b{re.escape(generic)}\b", type_text):
+                return True
+    return False
+
+
 def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observation: CryptoObservation, observations: list[CryptoObservation], verify_map: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]], memo: dict | None = None) -> tuple[bool, str]:
     call = _sign_call_on_line(index, seed_key, observation.line)
     if call is None:
@@ -1670,13 +1731,18 @@ def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observat
     constructors = _signing_input_constructors(index, seed_key, call)
     if not constructors:
         return False, ""
+    if any(_constructor_is_generic(index, constructor) for constructor in constructors):
+        return False, ""
     verifier_names: list[str] = []
     for constructor in sorted(constructors):
         verifiers = verify_map.get(constructor, [])
         if not verifiers:
             return False, ""
         for verifier_key, verifier_call in verifiers:
-            if not _verifier_fresh(index, verifier_key, verifier_call, observations, memo):
+            fresh, credited_roots = _verifier_fresh(index, verifier_key, verifier_call, memo)
+            if not fresh:
+                return False, ""
+            if not _verifier_roots_reach_constructor(index, verifier_key, verifier_call, constructor, credited_roots):
                 return False, ""
             verifier_names.append(f"{index.symbol(verifier_key).full_path} at {index.function(verifier_key).path}:{verifier_call.line}")
     if not _walk_reaches_freshness(index, seed_key, call):

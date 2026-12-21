@@ -53,6 +53,7 @@ class FnDef:
     calls: list[CallSite]
     module: str | None = None
     body_offset: int = 0
+    generics: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -463,7 +464,62 @@ def _impl_type(header: str) -> str | None:
     return match.group(1)
 
 
-def _impl_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int], tables: _ScanTables) -> list[tuple[int, int, str]]:
+def _generic_names(header: str) -> tuple[str, ...]:
+    text = header.strip()
+    if not text.startswith("<"):
+        return ()
+    depth = 0
+    end = None
+    for index, char in enumerate(text):
+        if char == "<":
+            depth += 1
+        elif char == ">":
+            depth -= 1
+            if depth == 0:
+                end = index
+                break
+    if end is None:
+        return ()
+    inner = text[1:end]
+    names = []
+    for item in _split_top_level_commas(inner):
+        tokens = item.split()
+        if not tokens:
+            continue
+        first = tokens[0].strip().rstrip(":=").strip()
+        if first.startswith("'"):
+            continue
+        if first == "const":
+            if len(tokens) > 1 and not tokens[1].startswith("'"):
+                names.append(tokens[1].strip())
+            continue
+        if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", first):
+            names.append(first)
+    return tuple(dict.fromkeys(names))
+
+
+def _split_top_level_commas(text: str) -> list[str]:
+    parts = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "<([{":
+            depth += 1
+        elif char in ">)]}":
+            depth = max(0, depth - 1)
+        elif char == "," and depth == 0:
+            parts.append(text[start:index])
+            index += 1
+            start = index
+            continue
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _impl_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: dict[int, int], tables: _ScanTables) -> list[tuple[int, int, str, tuple[str, ...]]]:
     regions = []
     matches = list(IMPL_RE.finditer(masked))
     for position, match in enumerate(matches):
@@ -482,7 +538,8 @@ def _impl_regions(masked: str, test_ranges: list[tuple[int, int]], delimiters: d
             continue
         impl_type = _impl_type(masked[match.end():brace])
         if impl_type is not None:
-            regions.append((brace, end, impl_type))
+            impl_generics = _generic_names(masked[match.end():brace])
+            regions.append((brace, end, impl_type, impl_generics))
     return regions
 
 
@@ -536,6 +593,7 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
             continue
         if _inside_ranges(match.start(), test_ranges):
             continue
+        fn_generics_raw = masked[match.end():_skip_generics(masked, match.end(), tables.angle_pairs)]
         cursor = _skip_generics(masked, match.end(), tables.angle_pairs)
         while cursor < len(masked) and masked[cursor].isspace():
             cursor += 1
@@ -559,6 +617,9 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
         while open_impls and open_impls[-1][1] <= match.start():
             open_impls.pop()
         impl_type = open_impls[-1][2] if open_impls else None
+        impl_generics: tuple[str, ...] = ()
+        if open_impls:
+            impl_generics = open_impls[-1][3]
         body_masked = masked[brace + 1:end]
         active_function_ends.append(end)
         functions.append(FnDef(
@@ -572,6 +633,7 @@ def _parse_functions(masked: str, original: str, path: str, starts: list[int], t
             calls=_extract_calls(body_masked, path, starts, brace + 1, test_ranges),
             module=_module_at(module_regions, match.start(), base_module),
             body_offset=brace + 1,
+            generics=tuple(dict.fromkeys(list(_generic_names(fn_generics_raw)) + list(impl_generics))),
         ))
     return functions
 

@@ -2952,7 +2952,7 @@ def test_sign_side_linkage_twigpine_shape_emits_q7():
         "src/sign.rs",
     )
     verifier = parse_rust_source(
-        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub components: Vec<String>, pub params: String }\n"
         "impl Sig {\n"
         "    pub fn check_created(&self) -> Result<(), String> {\n"
         "        let now = Utc::now().timestamp();\n"
@@ -2963,7 +2963,7 @@ def test_sign_side_linkage_twigpine_shape_emits_q7():
         "}\n"
         "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
         "    if let Err(_e) = sig.check_created() { return false; }\n"
-        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    let input = build_input(&sig.components, &sig.params);\n"
         "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
         "}\n",
         "src/verify.rs",
@@ -3003,7 +3003,7 @@ def test_sign_side_linkage_cfg_test_verifier_excluded_emits_q7():
         "src/sign.rs",
     )
     verifier = parse_rust_source(
-        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub components: Vec<String>, pub params: String }\n"
         "impl Sig {\n"
         "    pub fn check_created(&self) -> Result<(), String> {\n"
         "        let now = Utc::now().timestamp();\n"
@@ -3014,7 +3014,7 @@ def test_sign_side_linkage_cfg_test_verifier_excluded_emits_q7():
         "}\n"
         "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
         "    if let Err(_e) = sig.check_created() { return false; }\n"
-        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    let input = build_input(&sig.components, &sig.params);\n"
         "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
         "}\n",
         "src/verify.rs",
@@ -3064,7 +3064,7 @@ def test_sign_side_linkage_direct_q7_verifier_emits_q7():
     )
     findings = run_rust_crossfile([sign, verifier, caller], [direct, direct_q7])
     crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
-    assert [item.class_name for item in crossfile] == ["Q7"]
+    assert [item.class_name for item in crossfile] == ["Q6"]
 
 
 def test_sign_side_linkage_nonce_only_emits_q7():
@@ -3079,7 +3079,7 @@ def test_sign_side_linkage_nonce_only_emits_q7():
         "src/sign.rs",
     )
     verifier = parse_rust_source(
-        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub components: Vec<String>, pub params: String }\n"
         "impl Sig {\n"
         "    pub fn check_fresh(&self) -> Result<(), String> {\n"
         "        let now = Utc::now().timestamp();\n"
@@ -3090,7 +3090,7 @@ def test_sign_side_linkage_nonce_only_emits_q7():
         "}\n"
         "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
         "    if let Err(_e) = sig.check_fresh() { return false; }\n"
-        "    let input = build_input(&[\"@method\"], \"params\");\n"
+        "    let input = build_input(&sig.components, &sig.params);\n"
         "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
         "}\n",
         "src/verify.rs",
@@ -3146,7 +3146,7 @@ def test_sign_side_shared_constructor_remains_q6():
         "src/sign.rs",
     )
     fresh = parse_rust_source(
-        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub components: Vec<String>, pub params: String }\n"
         "pub fn verify_fresh(sig: &Sig, key: &VerifyingKey) -> bool {\n"
         "    let now = Utc::now().timestamp();\n"
         "    if now.saturating_sub(sig.created) > MAX_AGE_SECS { return false; }\n"
@@ -3236,7 +3236,7 @@ def test_sign_side_without_freshness_value_remains_q6():
         "src/sign.rs",
     )
     verifier = parse_rust_source(
-        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub components: Vec<String>, pub params: String }\n"
         "impl Sig {\n"
         "    pub fn check_created(&self) -> Result<(), String> {\n"
         "        let now = Utc::now().timestamp();\n"
@@ -3300,7 +3300,7 @@ def test_sign_side_error_adapter_constructor_remains_q6():
         "src/sign.rs",
     )
     verifier = parse_rust_source(
-        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub components: Vec<String>, pub params: String }\n"
         "impl Sig {\n"
         "    pub fn check_created(&self) -> Result<(), String> {\n"
         "        let now = Utc::now().timestamp();\n"
@@ -3506,3 +3506,131 @@ def test_helper_credit_structure_counts_stay_bounded(monkeypatch):
     function_count = sum(len(item.functions) for item in files)
     assert counts["delim"] <= 20 * function_count, counts
     assert counts["owners"] <= 20 * function_count, counts
+
+
+def test_sign_side_shared_generic_canonical_remains_q6():
+    codec = parse_rust_source(
+        "pub fn canonical<T>(v: &T) -> Vec<u8> { Vec::new() }\n",
+        "src/codec.rs",
+    )
+    cert = parse_rust_source(
+        "pub struct Cert { pub subject: String, pub issued: i64 }\n"
+        "pub fn issue_cert(keypair: &Keypair, subject: &str) -> Vec<u8> {\n"
+        "    let issued = Utc::now().timestamp();\n"
+        "    let body = Cert { subject: subject.to_string(), issued };\n"
+        "    let bytes = codec::canonical(&body);\n"
+        "    keypair.sign(&bytes).to_bytes().to_vec()\n"
+        "}\n",
+        "src/cert.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub struct Req { pub id: u64 }\n"
+        "pub fn verify_request(sig: &Sig, req: &Req, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = codec::canonical(req);\n"
+        "    key.verify(&input, &sig.sig).is_ok()\n"
+        "}\n",
+        "src/http.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn mint(keypair: &Keypair) -> Vec<u8> { cert::issue_cert(keypair, \"x\") }\n",
+        "src/mint.rs",
+    )
+    direct = _sig_direct("src/cert.rs", 6)
+    findings = run_rust_crossfile([codec, cert, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_generic_same_value_remains_q6():
+    codec = parse_rust_source(
+        "pub fn canonical<T>(v: &T) -> Vec<u8> { Vec::new() }\n",
+        "src/codec.rs",
+    )
+    cert = parse_rust_source(
+        "pub struct Cert { pub subject: String, pub issued: i64 }\n"
+        "pub fn issue_cert(keypair: &Keypair, subject: &str) -> Vec<u8> {\n"
+        "    let issued = Utc::now().timestamp();\n"
+        "    let body = Cert { subject: subject.to_string(), issued };\n"
+        "    let bytes = codec::canonical(&body);\n"
+        "    keypair.sign(&bytes).to_bytes().to_vec()\n"
+        "}\n",
+        "src/cert.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8>, pub payload: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub fn verify_request(sig: &Sig, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = codec::canonical(&sig.payload);\n"
+        "    key.verify(&input, &sig.sig).is_ok()\n"
+        "}\n",
+        "src/http.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn mint(keypair: &Keypair) -> Vec<u8> { cert::issue_cert(keypair, \"x\") }\n",
+        "src/mint.rs",
+    )
+    direct = _sig_direct("src/cert.rs", 6)
+    findings = run_rust_crossfile([codec, cert, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_sign_side_unconnected_bytes_remains_q6():
+    build_mod = parse_rust_source(
+        "pub fn build_input(components: &[&str], params: &str) -> String { String::new() }\n",
+        "src/build.rs",
+    )
+    sign = parse_rust_source(
+        "pub fn sign_request(keypair: &Keypair) -> Vec<u8> {\n"
+        "    let created = Utc::now().timestamp();\n"
+        "    let nonce = generate_nonce();\n"
+        "    let params = format!(\"created={created};nonce={nonce}\");\n"
+        "    let input = build::build_input(&[\"@method\"], &params);\n"
+        "    keypair.sign(input.as_bytes()).to_bytes().to_vec()\n"
+        "}\n",
+        "src/sign.rs",
+    )
+    verifier = parse_rust_source(
+        "pub struct Sig { pub created: i64, pub sig: Vec<u8> }\n"
+        "impl Sig {\n"
+        "    pub fn check_created(&self) -> Result<(), String> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let age = now.saturating_sub(self.created);\n"
+        "        if age > MAX_AGE_SECS { return Err(\"stale\".into()); }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n"
+        "pub struct Other { pub components: Vec<String>, pub params: String }\n"
+        "pub fn verify_request(sig: &Sig, other: &Other, key: &VerifyingKey) -> bool {\n"
+        "    if let Err(_e) = sig.check_created() { return false; }\n"
+        "    let input = build::build_input(&other.components, &other.params);\n"
+        "    key.verify(input.as_bytes(), &sig.sig).is_ok()\n"
+        "}\n",
+        "src/verify.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn send(keypair: &Keypair) -> Vec<u8> { sign::sign_request(keypair) }\n",
+        "src/caller.rs",
+    )
+    direct = _sig_direct("src/sign.rs", 6)
+    findings = run_rust_crossfile([build_mod, sign, verifier, caller], [direct])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]

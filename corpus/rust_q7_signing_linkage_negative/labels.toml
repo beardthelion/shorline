@@ -67,3 +67,24 @@ class = "Q7"
 algorithm = "ed25519"
 path = "src/shared_verify.rs"
 line = 7
+
+[[expect]]
+rule_id = "shl.rust.q6.ed25519_sign_longlived"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/p7_cert.rs"
+line = 7
+
+[[expect]]
+rule_id = "shl.rust.q6.crossfile_verify_wrapper"
+class = "Q6"
+algorithm = "ed25519"
+path = "src/p7_mint.rs"
+line = 1
+
+[[forbid]]
+rule_id = "shl.rust.q7.crossfile_verify_wrapper"
+class = "Q7"
+path = "src/p7_mint.rs"
+line = 1
+lookalike = "crate::p7_cert::issue_cert"
