@@ -701,14 +701,26 @@ def _has_artifact_freshness_access(expression: str, offset: int, artifact_roots:
     return False
 
 
-DEFAULTING_ADAPTER_RE = re.compile(
-    r"(?P<root>[A-Za-z_][A-Za-z0-9_]*)(?P<fields>(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)"
-    r"\s*\.\s*(?:unwrap_or|unwrap_or_else|unwrap_or_default|map_or|map_or_else)\s*\("
-)
+DEFAULTING_ADAPTER_RE = re.compile(r"\.\s*(?:unwrap_or|unwrap_or_else|unwrap_or_default|map_or|map_or_else)\s*\(")
+NONE_ARM_RE = re.compile(r"\bNone\s*=>")
+IF_LET_SOME_RE = re.compile(r"\bif\s+let\s+Some\s*\(")
+ELSE_RE = re.compile(r"\belse\b")
+DIVERGING_RE = re.compile(r"\s*\{?\s*(?:return\b|panic\s*!|unreachable\s*!|todo\s*!|break\b|continue\b)")
 
 
 def _field_passes_defaulting(expression: str) -> bool:
-    return DEFAULTING_ADAPTER_RE.search(expression) is not None
+    """True when a value in `expression` falls back to a default when the field is absent.
+
+    Covers the `Option` adapters, a `None` match arm, and the `else` of an `if let Some(..)`,
+    unless that arm or branch leaves the function (return, panic and similar).
+    """
+    if DEFAULTING_ADAPTER_RE.search(expression):
+        return True
+    if any(not DIVERGING_RE.match(expression, match.end()) for match in NONE_ARM_RE.finditer(expression)):
+        return True
+    if IF_LET_SOME_RE.search(expression):
+        return any(not DIVERGING_RE.match(expression, match.end()) for match in ELSE_RE.finditer(expression))
+    return False
 
 
 def _variable_holds_artifact_freshness(variable: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
@@ -908,16 +920,19 @@ def _split_top_level_minus(text: str) -> list[str]:
     return parts
 
 
-def _age_resolve_identifier(age: str, offset: int, bindings: _Bindings) -> str:
+def _age_resolve_identifier(age: str, offset: int, bindings: _Bindings) -> tuple[str, int]:
+    """Follow up to two alias hops, each resolved where the previous binding was made."""
     text = age.strip()
+    at = offset
     for _hop in range(2):
         if not re.fullmatch(rf"{IDENTIFIER}", text):
-            return text
-        binding = bindings.value_at(text, offset)
+            return text, at
+        binding = bindings.value_at(text, at)
         if binding is None:
-            return text
+            return text, at
         text = bindings.text(binding).strip()
-    return text
+        at = binding.start
+    return text, at
 
 
 def _age_window_rejects(disjunct: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
@@ -939,8 +954,8 @@ def _age_window_rejects(disjunct: str, offset: int, artifact_roots: set[str], bi
     segments = _path_segments(bound)
     if not segments or not _is_freshness_name(segments[-1]):
         return False
-    expression = _age_resolve_identifier(age, offset, bindings)
-    return _age_expression_rejects_stale(expression, offset, artifact_roots, bindings)
+    expression, at = _age_resolve_identifier(age, offset, bindings)
+    return _age_expression_rejects_stale(expression, at, artifact_roots, bindings)
 
 
 def _condition_enforces_artifact_freshness(condition: str, offset: int, artifact_roots: set[str], bindings: _Bindings, depth: int = 0) -> bool:
