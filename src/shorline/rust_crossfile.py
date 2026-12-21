@@ -1168,10 +1168,14 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
             helper_roots = {"self"}
         else:
             helper_roots = set()
+            offset = 0
+            if other.receiver and helper.params and helper.params[0][0] == "self":
+                offset = 1
             for position, arg in enumerate(helper_args):
                 root = _root_identifier(arg)
-                if root is not None and root in connected and position < len(helper.params):
-                    helper_roots.add(helper.params[position][0])
+                param_index = position + offset
+                if root is not None and root in connected and param_index < len(helper.params):
+                    helper_roots.add(helper.params[param_index][0])
             if not helper_roots:
                 continue
         if not _helper_body_fresh(helper, helper_roots):

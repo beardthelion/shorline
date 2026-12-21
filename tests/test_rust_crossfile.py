@@ -3388,3 +3388,84 @@ def test_age_window_reversed_subtraction_remains_q6():
     findings = run_rust_crossfile([identity, caller], [_age_direct()])
     crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
     assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_method_helper_self_expiry_off_by_one_remains_q6():
+    identity = _age_identity()
+    session_mod = parse_rust_source(
+        "pub struct Session { pub expires_at: i64 }\n"
+        "impl Session {\n"
+        "    pub fn admit(&self, m: &Msg) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if self.expires_at < now {\n"
+        "            return Err(Error::SessionExpired);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/s.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8], session: &s::Session) -> Result<()> {\n"
+        "    session.admit(msg)?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, session_mod, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_method_helper_checks_artifact_arg_emits_q7():
+    identity = _age_identity()
+    session_mod = parse_rust_source(
+        "pub struct Session { pub id: u64 }\n"
+        "impl Session {\n"
+        "    pub fn admit(&self, m: &Msg) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if m.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/s.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8], session: &s::Session) -> Result<()> {\n"
+        "    session.admit(msg)?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, session_mod, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_path_call_helper_checks_artifact_arg_emits_q7():
+    identity = _age_identity()
+    session_mod = parse_rust_source(
+        "pub struct Session { pub id: u64 }\n"
+        "impl Session {\n"
+        "    pub fn admit(&self, m: &Msg) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        if m.expires_at < now {\n"
+        "            return Err(Error::Stale);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/s.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8], session: &s::Session) -> Result<()> {\n"
+        "    s::Session::admit(session, msg)?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, session_mod, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]
