@@ -821,32 +821,6 @@ def _strip_balanced_parens(text: str) -> str:
         return stripped
 
 
-def _age_side_texts(age: str, offset: int, bindings: _Bindings) -> list[tuple[str, int]]:
-    """Expressions reached from the age side, each with the offset to judge it at."""
-    texts: list[tuple[str, int]] = []
-    seen: set[tuple[str, int]] = set()
-    pending: list[tuple[str, int]] = []
-    if re.fullmatch(rf"{IDENTIFIER}", age.strip()):
-        pending.append((age.strip(), offset))
-    else:
-        texts.append((age, offset))
-        for identifier in re.findall(rf"\b{IDENTIFIER}\b", age):
-            pending.append((identifier, offset))
-    while pending and len(seen) < MAX_FRESHNESS_WALK:
-        current, at = pending.pop()
-        if (current, at) in seen:
-            continue
-        seen.add((current, at))
-        binding = bindings.value_at(current, at)
-        if binding is None:
-            continue
-        expression = bindings.text(binding)
-        texts.append((expression, binding.start))
-        for identifier in re.findall(rf"\b{IDENTIFIER}\b", expression):
-            pending.append((identifier, binding.start))
-    return texts
-
-
 AGE_SUB_METHODS = ("saturating_sub", "checked_sub", "duration_since", "signed_duration_since")
 
 
@@ -1596,7 +1570,7 @@ def _sign_call_on_line(index: "RustSymbolIndex", key: _FunctionKey, line: int) -
     return None
 
 
-def _verify_constructors_map(index: "RustSymbolIndex", memo: dict | None = None) -> dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]:
+def _verify_constructors_map(index: "RustSymbolIndex") -> dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]:
     mapping: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]] = {}
     for verifier_key in sorted(index._functions):
         function = index.function(verifier_key)
@@ -1608,7 +1582,7 @@ def _verify_constructors_map(index: "RustSymbolIndex", memo: dict | None = None)
     return mapping
 
 
-def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, observations: list[CryptoObservation], memo: dict | None = None) -> tuple[bool, frozenset[str]]:
+def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, memo: dict | None = None) -> tuple[bool, frozenset[str]]:
     credited, _note, _key, roots = _freshness_credited(index.function(verifier_key), call, index, memo)
     if credited:
         return True, roots
@@ -1751,7 +1725,7 @@ def _constructor_is_generic(index: "RustSymbolIndex", constructor: _FunctionKey)
     return False
 
 
-def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observation: CryptoObservation, observations: list[CryptoObservation], verify_map: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]], memo: dict | None = None) -> tuple[bool, str]:
+def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observation: CryptoObservation, verify_map: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]], memo: dict | None = None) -> tuple[bool, str]:
     call = _sign_call_on_line(index, seed_key, observation.line)
     if call is None:
         return False, ""
@@ -1787,11 +1761,11 @@ def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoO
     if not seeds:
         return []
     linked: dict[CryptoObservation, str] = {}
-    verify_map = _verify_constructors_map(index, freshness_memo)
+    verify_map = _verify_constructors_map(index)
     for seed_key, observation in seeds:
         if observation.class_name != "Q6":
             continue
-        ok, note = _linked_sign_seed(index, seed_key, observation, observations, verify_map, freshness_memo)
+        ok, note = _linked_sign_seed(index, seed_key, observation, verify_map, freshness_memo)
         if ok:
             linked[observation] = note
     events = _propagation_events(index, seeds)

@@ -580,12 +580,12 @@ def _extract_calls(body: str, path: str, starts: list[int], offset: int, exclude
     return calls
 
 
-def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str, tables: _ScanTables) -> list[FnDef]:
+def _parse_functions(masked: str, original: str, path: str, starts: list[int], test_ranges: list[tuple[int, int]], impl_regions: list[tuple[int, int, str, tuple[str, ...]]], delimiters: dict[int, int], module_regions: _ModuleRegions, base_module: str, tables: _ScanTables) -> list[FnDef]:
     functions = []
     active_function_ends = []
     ordered_impls = sorted(impl_regions)
     impl_cursor = 0
-    open_impls: list[tuple[int, int, str]] = []
+    open_impls: list[tuple[int, int, str, tuple[str, ...]]] = []
     for match in FN_RE.finditer(masked):
         while active_function_ends and match.start() > active_function_ends[-1]:
             active_function_ends.pop()
