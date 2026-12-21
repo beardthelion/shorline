@@ -823,11 +823,96 @@ def _age_side_texts(age: str, offset: int, bindings: _Bindings) -> list[tuple[st
     return texts
 
 
+AGE_SUB_METHODS = ("saturating_sub", "checked_sub", "duration_since", "signed_duration_since")
+
+
+def _age_side_now_source(a: str, offset: int, bindings: _Bindings) -> bool:
+    text = a.strip()
+    if NOW_SOURCE_RE.search(text):
+        return True
+    match = re.match(rf"({IDENTIFIER})(?:\s*\.\s*{IDENTIFIER}\s*\(\s*\))*$", text)
+    if match is None:
+        return False
+    root = match.group(1)
+    binding = bindings.value_at(root, offset)
+    return binding is not None and bool(NOW_SOURCE_RE.search(bindings.text(binding)))
+
+
+def _age_side_timestamp_field(b: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
+    text = b.strip()
+    match = re.match(rf"({IDENTIFIER})((?:\s*\.\s*{IDENTIFIER})+)(?:\s*\.\s*{IDENTIFIER}\s*\(\s*\))*$", text)
+    if match is None:
+        return False
+    fields = _path_segments(match.group(2))[1:]
+    if not fields or fields[-1] not in FRESHNESS_TIMESTAMP_FIELDS:
+        return False
+    return bool(_root_closure(match.group(1), offset, bindings) & artifact_roots)
+
+
+def _age_expression_rejects_stale(expression: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
+    text = _strip_balanced_parens(expression)
+    parts = _split_top_level_minus(text)
+    if len(parts) == 2:
+        left, right = (_strip_balanced_parens(part) for part in parts)
+        if _age_side_now_source(left, offset, bindings) and _age_side_timestamp_field(right, offset, artifact_roots, bindings):
+            return True
+        return False
+    for method in AGE_SUB_METHODS:
+        match = re.match(rf"(.+?)\s*\.\s*{method}\s*\(", text, re.DOTALL)
+        if match is None:
+            continue
+        open_paren = match.end() - 1
+        close = _delimiter_pairs(text).get(open_paren)
+        if close is None:
+            continue
+        receiver = _strip_balanced_parens(match.group(1))
+        argument = _strip_balanced_parens(text[match.end():close])
+        rest = text[close + 1:].strip()
+        if rest and not re.fullmatch(r"(?:\?|\s*\.\s*unwrap\s*\(\s*\)|\s*\.\s*expect\s*\([^()]*\))+", rest):
+            continue
+        if _age_side_now_source(receiver, offset, bindings) and _age_side_timestamp_field(argument, offset, artifact_roots, bindings):
+            return True
+    return False
+
+
+def _split_top_level_minus(text: str) -> list[str]:
+    parts = []
+    depth = 0
+    start = 0
+    index = 0
+    while index < len(text):
+        char = text[index]
+        if char in "([{":
+            depth += 1
+        elif char in ")]}":
+            depth = max(0, depth - 1)
+        elif depth == 0 and char == "-" and not text[index:index + 2] == "->":
+            parts.append(text[start:index])
+            index += 1
+            start = index
+            continue
+        index += 1
+    parts.append(text[start:])
+    return parts
+
+
+def _age_resolve_identifier(age: str, offset: int, bindings: _Bindings) -> str:
+    text = age.strip()
+    for _hop in range(2):
+        if not re.fullmatch(rf"{IDENTIFIER}", text):
+            return text
+        binding = bindings.value_at(text, offset)
+        if binding is None:
+            return text
+        text = bindings.text(binding).strip()
+    return text
+
+
 def _age_window_rejects(disjunct: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
     """True when the disjunct is an age-window comparison that rejects a stale artifact.
 
     The form is `L > R`, `L >= R`, `R < L` or `R <= L` with a freshness-named bound `R`, and an age
-    side that carries both a now source and the artifact's timestamp field.
+    side that subtracts the artifact timestamp from a now source.
     """
     comparison = _top_level_comparison(disjunct)
     if comparison is None:
@@ -842,20 +927,8 @@ def _age_window_rejects(disjunct: str, offset: int, artifact_roots: set[str], bi
     segments = _path_segments(bound)
     if not segments or not _is_freshness_name(segments[-1]):
         return False
-    texts = _age_side_texts(age, offset, bindings)
-    has_now = any(NOW_SOURCE_RE.search(text) for text, _at in texts)
-    if not has_now:
-        return False
-    for text, at in texts:
-        for match in FIELD_ACCESS_RE.finditer(text):
-            fields = _path_segments(match.group("fields"))[1:]
-            if (
-                fields
-                and fields[-1] in FRESHNESS_TIMESTAMP_FIELDS
-                and _root_closure(match.group("root"), at, bindings) & artifact_roots
-            ):
-                return True
-    return False
+    expression = _age_resolve_identifier(age, offset, bindings)
+    return _age_expression_rejects_stale(expression, offset, artifact_roots, bindings)
 
 
 def _condition_enforces_artifact_freshness(condition: str, offset: int, artifact_roots: set[str], bindings: _Bindings, depth: int = 0) -> bool:

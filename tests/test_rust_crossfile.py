@@ -3324,3 +3324,67 @@ def test_sign_side_error_adapter_constructor_remains_q6():
     findings = run_rust_crossfile([sign, verifier, caller], [direct])
     crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
     assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_age_window_future_skew_caller_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let ahead = msg.created - now;\n"
+        "    if ahead > MAX_SKEW_WINDOW {\n"
+        "        return Err(Error::Skew);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_age_window_future_skew_helper_remains_q6():
+    identity = _age_identity()
+    helper = parse_rust_source(
+        "pub struct Msg { pub created: i64 }\n"
+        "impl Msg {\n"
+        "    pub fn check_skew(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let ahead = self.created - now;\n"
+        "        if ahead > MAX_FUTURE_WINDOW {\n"
+        "            return Err(Error::Skew);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/msg.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    msg.check_skew()?;\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, helper, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_age_window_reversed_subtraction_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(msg: &Msg, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let age = msg.created.saturating_sub(now);\n"
+        "    if age > MAX_AGE {\n"
+        "        return Err(Error::Stale);\n"
+        "    }\n"
+        "    identity::verify(msg.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
