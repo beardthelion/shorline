@@ -3469,3 +3469,40 @@ def test_path_call_helper_checks_artifact_arg_emits_q7():
     findings = run_rust_crossfile([identity, session_mod, caller], [_age_direct()])
     crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
     assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_helper_credit_structure_counts_stay_bounded(monkeypatch):
+    import shorline.rust_crossfile as rc_module
+    counts = {"delim": 0, "owners": 0}
+    original_delim = rc_module._delimiter_pairs
+    original_owners = rc_module._brace_owners
+
+    def counting_delim(text):
+        counts["delim"] += 1
+        return original_delim(text)
+
+    def counting_owners(text, positions):
+        counts["owners"] += 1
+        return original_owners(text, positions)
+
+    monkeypatch.setattr(rc_module, "_delimiter_pairs", counting_delim)
+    monkeypatch.setattr(rc_module, "_brace_owners", counting_owners)
+    identity = _age_identity()
+    n = 100
+    body = "".join(
+        f"    let v{i} = step{i % 7}(v{i-1 if i else 0})?;\n"
+        f"    if v{i}.is_empty() {{ return Err(Error::E); }}\n"
+        for i in range(n)
+    )
+    files = [identity]
+    for c in range(5):
+        files.append(
+            parse_rust_source(
+                f"pub fn handle{c}(msg: &Msg, sig: &[u8]) -> Result<()> {{\n{body}    identity::verify(msg.bytes, sig);\n    identity::verify(msg.bytes, sig)\n}}\n",
+                f"src/h{c}.rs",
+            )
+        )
+    run_rust_crossfile(files, [_age_direct()])
+    function_count = sum(len(item.functions) for item in files)
+    assert counts["delim"] <= 20 * function_count, counts
+    assert counts["owners"] <= 20 * function_count, counts

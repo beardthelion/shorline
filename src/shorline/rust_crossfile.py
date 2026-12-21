@@ -1003,12 +1003,15 @@ def _connected_artifact_identifiers(function: FnDef, call: CallSite, bindings: _
     return connected
 
 
-def _brace_chain(masked: str, position: int) -> list[int]:
+def _brace_chain(masked: str, position: int, owners: dict[int, int] | None = None) -> list[int]:
     chain: list[int] = []
     current = position
     while True:
-        pairs, owners = _brace_owners(masked, [current])
-        owner = owners[current]
+        if owners is None:
+            _pairs, owners_local = _brace_owners(masked, [current])
+            owner = owners_local[current]
+        else:
+            owner = owners.get(current)
         if owner is None or owner == current:
             return chain
         chain.append(owner)
@@ -1026,9 +1029,10 @@ def _brace_is_loopish(masked: str, open_pos: int) -> bool:
     return False
 
 
-def _skip_adapters(masked: str, position: int) -> int:
+def _skip_adapters(masked: str, position: int, pairs: dict[int, int] | None = None) -> int:
     pos = position
-    pairs = _delimiter_pairs(masked)
+    if pairs is None:
+        pairs = _delimiter_pairs(masked)
     while True:
         match = re.match(r"\s*\.\s*(?:map_err|context|with_context)\s*\(", masked[pos:])
         if not match:
@@ -1040,7 +1044,7 @@ def _skip_adapters(masked: str, position: int) -> int:
         pos = close + 1
 
 
-def _call_close(masked: str, offset: int) -> int | None:
+def _call_close(masked: str, offset: int, pairs: dict[int, int] | None = None) -> int | None:
     cursor = offset
     while cursor < len(masked) and masked[cursor] != "(":
         if masked[cursor] in ";{}":
@@ -1048,7 +1052,8 @@ def _call_close(masked: str, offset: int) -> int | None:
         cursor += 1
     if cursor >= len(masked):
         return None
-    pairs = _delimiter_pairs(masked)
+    if pairs is None:
+        pairs = _delimiter_pairs(masked)
     close = pairs.get(cursor)
     if close is None or close >= len(masked):
         return None
@@ -1063,15 +1068,19 @@ def _statement_bounds(masked: str, position: int) -> tuple[int, int]:
     return start, end
 
 
-def _helper_block_top_level_return(masked: str, block_open: int, pairs: dict[int, int]) -> bool:
+def _helper_block_top_level_return(masked: str, block_open: int, pairs: dict[int, int], owners: dict[int, int] | None = None) -> bool:
     close = pairs.get(block_open)
     if close is None:
         close = len(masked)
     inside = masked[block_open + 1:close]
     for match in re.finditer(r"\breturn\b", inside):
         position = block_open + 1 + match.start()
-        _, owners = _brace_owners(masked, [position])
-        if owners[position] == block_open:
+        if owners is None:
+            _pairs, owners_local = _brace_owners(masked, [position])
+            owner = owners_local[position]
+        else:
+            owner = owners.get(position)
+        if owner == block_open:
             return True
     return False
 
@@ -1098,12 +1107,20 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
     connected = _connected_artifact_identifiers(function, call, bindings)
     if not connected:
         return False, "", None
-    verify_chain = set(_brace_chain(full, call.offset))
+    brace_opens = [match.start() for match in re.finditer(r"\{", full)]
+    return_positions = [match.start() for match in re.finditer(r"\breturn\b", full)]
+    owners_all_positions = brace_opens + return_positions + [call.offset] + [other.offset for other in function.calls]
+    _pairs_all, owners_all = _brace_owners(full, owners_all_positions)
+    verify_chain = set(_brace_chain(full, call.offset, owners_all))
     caller_key = _function_key(function)
     for other in function.calls:
         if other.offset >= before or other.offset == call.offset:
             continue
-        close = _call_close(masked, other.offset)
+        start, _end = _statement_bounds(masked, other.offset)
+        pre = masked[start:min(other.offset + 300, len(masked))]
+        if "?" not in pre and "Err(" not in pre and "is_err" not in pre:
+            continue
+        close = _call_close(masked, other.offset, pairs_full)
         if close is None:
             continue
         semicolon = masked.find(";", close)
@@ -1113,7 +1130,7 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
         start, _end = _statement_bounds(masked, other.offset)
         statement = masked[start:statement_end]
         head = masked[start:other.offset]
-        after_adapters = _skip_adapters(masked, close + 1)
+        after_adapters = _skip_adapters(masked, close + 1, pairs_full)
         shape = None
         if re.match(r"\s*\?\s*;", masked[after_adapters:statement_end]):
             shape = "a"
@@ -1127,7 +1144,7 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
             continue
         if shape == "a" and re.search(r"[=;{}]", head):
             continue
-        chain = _brace_chain(full, other.offset)
+        chain = _brace_chain(full, other.offset, owners_all)
         if not verify_chain.issuperset(chain):
             continue
         if any(_brace_is_loopish(full, brace) for brace in chain):
@@ -1138,7 +1155,7 @@ def _helper_credit(function: FnDef, call: CallSite, index: "RustSymbolIndex") ->
             brace_open = masked.find("{", close)
             if brace_open == -1 or brace_open >= statement_end:
                 continue
-            if not _helper_block_top_level_return(masked, brace_open, pairs_full):
+            if not _helper_block_top_level_return(masked, brace_open, pairs_full, owners_all):
                 continue
         roots: list[str] = []
         if other.receiver:
@@ -1380,15 +1397,23 @@ def _propagation_events(index: RustSymbolIndex, seeds: list[tuple[_FunctionKey, 
     ))
 
 
-def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymbolIndex") -> tuple[bool, str, _FunctionKey | None]:
+def _freshness_credited(function: FnDef, call: CallSite | None, index: "RustSymbolIndex", memo: dict | None = None) -> tuple[bool, str, _FunctionKey | None]:
+    if memo is not None and call is not None:
+        key = (_function_key(function), call.offset)
+        if key in memo:
+            return memo[key]
     if call is None:
-        return has_bounded_freshness(function), "", None
-    if has_bounded_freshness(function, call.offset, call):
-        return True, "", None
-    return _helper_credit(function, call, index)
+        result = (has_bounded_freshness(function), "", None)
+    elif has_bounded_freshness(function, call.offset, call):
+        result = (True, "", None)
+    else:
+        result = _helper_credit(function, call, index)
+    if memo is not None and call is not None:
+        memo[(_function_key(function), call.offset)] = result
+    return result
 
 
-def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None) -> tuple[str, str, str, str | None, _FunctionKey | None, str | None]:
+def _classification(caller: FnDef, observation: CryptoObservation, call: CallSite | None = None, index: "RustSymbolIndex | None" = None, memo: dict | None = None) -> tuple[str, str, str, str | None, _FunctionKey | None, str | None]:
     if observation.class_name == "Q2":
         return "Q2", "medium", observation.severity or DEFAULT_SEVERITY["Q2"], None, None, None
     if observation.class_name == "Q7":
@@ -1402,7 +1427,7 @@ def _classification(caller: FnDef, observation: CryptoObservation, call: CallSit
             linked_store = getattr(index, "_q6_linked", None) or {}
             if observation in linked_store:
                 return "Q7", "medium", DEFAULT_SEVERITY["Q7"], None, None, linked_store[observation]
-            credited, note, helper_key = _freshness_credited(caller, call, index)
+            credited, note, helper_key = _freshness_credited(caller, call, index, memo)
         elif call is not None:
             credited = has_bounded_freshness(caller, call.offset, call)
         if credited:
@@ -1411,13 +1436,13 @@ def _classification(caller: FnDef, observation: CryptoObservation, call: CallSit
     return observation.class_name, "medium", observation.severity or DEFAULT_SEVERITY.get(observation.class_name, "low"), None, None, None
 
 
-def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent) -> Finding:
+def _finding_from_event(index: RustSymbolIndex, event: _PropagationEvent, memo: dict | None = None) -> Finding:
     caller = index.function(event.caller)
     wrapper = index.function(event.wrapper)
     caller_symbol = index.symbol(event.caller)
     wrapper_symbol = index.symbol(event.wrapper)
     observation = event.observation
-    class_name, confidence, severity, helper_note, helper_key, linked_note = _classification(caller, observation, event.call, index)
+    class_name, confidence, severity, helper_note, helper_key, linked_note = _classification(caller, observation, event.call, index, memo)
     if class_name == "Q2":
         rule_id = "shl.rust.q2.crossfile_wrapper"
     elif class_name == "Q7":
@@ -1532,7 +1557,7 @@ def _sign_call_on_line(index: "RustSymbolIndex", key: _FunctionKey, line: int) -
     return None
 
 
-def _verify_constructors_map(index: "RustSymbolIndex") -> dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]:
+def _verify_constructors_map(index: "RustSymbolIndex", memo: dict | None = None) -> dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]:
     mapping: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]] = {}
     for verifier_key in sorted(index._functions):
         function = index.function(verifier_key)
@@ -1544,8 +1569,8 @@ def _verify_constructors_map(index: "RustSymbolIndex") -> dict[_FunctionKey, lis
     return mapping
 
 
-def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, observations: list[CryptoObservation]) -> bool:
-    credited, _note, _key = _freshness_credited(index.function(verifier_key), call, index)
+def _verifier_fresh(index: "RustSymbolIndex", verifier_key: _FunctionKey, call: CallSite, observations: list[CryptoObservation], memo: dict | None = None) -> bool:
+    credited, _note, _key = _freshness_credited(index.function(verifier_key), call, index, memo)
     if credited:
         return True
     function = index.function(verifier_key)
@@ -1638,7 +1663,7 @@ def _walk_reaches_freshness(index: "RustSymbolIndex", key: _FunctionKey, call: C
     return False
 
 
-def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observation: CryptoObservation, observations: list[CryptoObservation], verify_map: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]]) -> tuple[bool, str]:
+def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observation: CryptoObservation, observations: list[CryptoObservation], verify_map: dict[_FunctionKey, list[tuple[_FunctionKey, CallSite]]], memo: dict | None = None) -> tuple[bool, str]:
     call = _sign_call_on_line(index, seed_key, observation.line)
     if call is None:
         return False, ""
@@ -1651,7 +1676,7 @@ def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observat
         if not verifiers:
             return False, ""
         for verifier_key, verifier_call in verifiers:
-            if not _verifier_fresh(index, verifier_key, verifier_call, observations):
+            if not _verifier_fresh(index, verifier_key, verifier_call, observations, memo):
                 return False, ""
             verifier_names.append(f"{index.symbol(verifier_key).full_path} at {index.function(verifier_key).path}:{verifier_call.line}")
     if not _walk_reaches_freshness(index, seed_key, call):
@@ -1664,16 +1689,16 @@ def _linked_sign_seed(index: "RustSymbolIndex", seed_key: _FunctionKey, observat
     return True, note
 
 
-def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoObservation]) -> list[Finding]:
+def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoObservation], freshness_memo: dict | None = None) -> list[Finding]:
     seeds = _seed_keys(index, observations)
     if not seeds:
         return []
     linked: dict[CryptoObservation, str] = {}
-    verify_map = _verify_constructors_map(index)
+    verify_map = _verify_constructors_map(index, freshness_memo)
     for seed_key, observation in seeds:
         if observation.class_name != "Q6":
             continue
-        ok, note = _linked_sign_seed(index, seed_key, observation, observations, verify_map)
+        ok, note = _linked_sign_seed(index, seed_key, observation, observations, verify_map, freshness_memo)
         if ok:
             linked[observation] = note
     index._q6_linked = linked
@@ -1682,14 +1707,13 @@ def _resolve_wrapper_findings(index: RustSymbolIndex, observations: list[CryptoO
     selected: dict[tuple[str, str, int, str], _PropagationEvent] = {}
     for event in events:
         caller = index.function(event.caller)
-        class_name, _confidence, _severity, _helper_note, _helper_key, _linked_note = _classification(caller, event.observation, event.call, index)
-        key = (_rule_family(class_name), event.call.path, event.call.line, event.observation.algorithm)
+        key = (_rule_family(event.observation.class_name), event.call.path, event.call.line, event.observation.algorithm)
         if key in direct_keys:
             continue
         existing = selected.get(key)
         if existing is None or (event.depth, index.symbol(event.wrapper).full_path) < (existing.depth, index.symbol(existing.wrapper).full_path):
             selected[key] = event
-    findings = [_finding_from_event(index, selected[key]) for key in sorted(selected)]
+    findings = [_finding_from_event(index, selected[key], freshness_memo) for key in sorted(selected)]
     return sorted(findings, key=lambda item: (item.primary_path(), item.primary_line(), item.class_name, item.algorithm, item.rule_id))
 
 
@@ -2242,5 +2266,6 @@ def _resolve_agility_findings(index: RustSymbolIndex, observations: list[CryptoO
 def run_rust_crossfile(rust_files: Sequence[RustFile], direct: Iterable[object]) -> list[Finding]:
     index = build_symbol_index(rust_files)
     observations = _observations(list(direct))
-    findings = _resolve_wrapper_findings(index, observations) + _resolve_agility_findings(index, observations)
+    freshness_memo: dict = {}
+    findings = _resolve_wrapper_findings(index, observations, freshness_memo) + _resolve_agility_findings(index, observations)
     return sorted(findings, key=lambda item: (item.primary_path(), item.primary_line(), item.class_name, item.algorithm, item.rule_id, item.id))
