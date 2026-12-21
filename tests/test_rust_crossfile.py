@@ -3634,3 +3634,137 @@ def test_sign_side_unconnected_bytes_remains_q6():
     findings = run_rust_crossfile([build_mod, sign, verifier, caller], [direct])
     crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
     assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def _tok_module_defaulting():
+    return parse_rust_source(
+        "pub struct Tok { pub bytes: Vec<u8>, pub exp: Option<i64> }\n",
+        "src/tok.rs",
+    )
+
+
+def test_defaulting_unwrap_or_inline_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(tok: &Tok, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let exp = tok.exp.unwrap_or(i64::MAX);\n"
+        "    if exp < now {\n"
+        "        return Err(Error::Expired);\n"
+        "    }\n"
+        "    identity::verify(tok.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _tok_module_defaulting(), caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_defaulting_unwrap_or_helper_remains_q6():
+    identity = _age_identity()
+    helper = parse_rust_source(
+        "pub struct Tok { pub bytes: Vec<u8>, pub exp: Option<i64> }\n"
+        "impl Tok {\n"
+        "    pub fn check_exp(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let exp = self.exp.unwrap_or(i64::MAX);\n"
+        "        if exp < now {\n"
+        "            return Err(Error::Expired);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/tok.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(tok: &Tok, sig: &[u8]) -> Result<()> {\n"
+        "    tok.check_exp()?;\n"
+        "    identity::verify(tok.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, helper, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_defaulting_unwrap_or_default_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(tok: &Tok, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let exp = tok.exp.unwrap_or_default();\n"
+        "    if exp < now {\n"
+        "        return Err(Error::Expired);\n"
+        "    }\n"
+        "    identity::verify(tok.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _tok_module_defaulting(), caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_defaulting_map_or_condition_remains_q6():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(tok: &Tok, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    if tok.exp.map_or(false, |e| e < now) {\n"
+        "        return Err(Error::Expired);\n"
+        "    }\n"
+        "    identity::verify(tok.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _tok_module_defaulting(), caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q6"]
+
+
+def test_rejecting_ok_or_question_inline_emits_q7():
+    identity = _age_identity()
+    caller = parse_rust_source(
+        "pub fn check(tok: &Tok, sig: &[u8]) -> Result<()> {\n"
+        "    let now = Utc::now().timestamp();\n"
+        "    let exp = tok.exp.ok_or(Error::NoExp)?;\n"
+        "    if exp < now {\n"
+        "        return Err(Error::Expired);\n"
+        "    }\n"
+        "    identity::verify(tok.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, _tok_module_defaulting(), caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]
+
+
+def test_rejecting_ok_or_question_helper_emits_q7():
+    identity = _age_identity()
+    helper = parse_rust_source(
+        "pub struct Tok { pub bytes: Vec<u8>, pub exp: Option<i64> }\n"
+        "impl Tok {\n"
+        "    pub fn check_exp(&self) -> Result<(), Error> {\n"
+        "        let now = Utc::now().timestamp();\n"
+        "        let exp = self.exp.ok_or(Error::NoExp)?;\n"
+        "        if exp < now {\n"
+        "            return Err(Error::Expired);\n"
+        "        }\n"
+        "        Ok(())\n"
+        "    }\n"
+        "}\n",
+        "src/tok.rs",
+    )
+    caller = parse_rust_source(
+        "pub fn check(tok: &Tok, sig: &[u8]) -> Result<()> {\n"
+        "    tok.check_exp()?;\n"
+        "    identity::verify(tok.bytes, sig)\n"
+        "}\n",
+        "src/gossip.rs",
+    )
+    findings = run_rust_crossfile([identity, helper, caller], [_age_direct()])
+    crossfile = [item for item in findings if item.rule_id.endswith("crossfile_verify_wrapper")]
+    assert [item.class_name for item in crossfile] == ["Q7"]

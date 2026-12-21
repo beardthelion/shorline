@@ -701,6 +701,16 @@ def _has_artifact_freshness_access(expression: str, offset: int, artifact_roots:
     return False
 
 
+DEFAULTING_ADAPTER_RE = re.compile(
+    r"(?P<root>[A-Za-z_][A-Za-z0-9_]*)(?P<fields>(?:\s*\.\s*[A-Za-z_][A-Za-z0-9_]*)+)"
+    r"\s*\.\s*(?:unwrap_or|unwrap_or_else|unwrap_or_default|map_or|map_or_else)\s*\("
+)
+
+
+def _field_passes_defaulting(expression: str) -> bool:
+    return DEFAULTING_ADAPTER_RE.search(expression) is not None
+
+
 def _variable_holds_artifact_freshness(variable: str, offset: int, artifact_roots: set[str], bindings: _Bindings) -> bool:
     pending = [(variable, offset)]
     seen = set()
@@ -711,6 +721,8 @@ def _variable_holds_artifact_freshness(variable: str, offset: int, artifact_root
             continue
         seen.add((current, binding.start))
         expression = bindings.text(binding)
+        if _field_passes_defaulting(expression):
+            return False
         if _has_artifact_freshness_access(expression, binding.start, artifact_roots, bindings):
             return True
         for identifier in re.findall(rf"\b{IDENTIFIER}\b", expression):
